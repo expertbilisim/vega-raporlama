@@ -1159,6 +1159,13 @@
     #waNumaraKutu[hidden] { display: none; }
     #waNumaraKutu .hatirlatma-panel { width: min(460px, 100%); }
     .wa-numara-liste { display: grid; gap: 6px; max-height: 360px; overflow: auto; }
+    #waNumaraKutu .wa-tumunu {
+      display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;
+      font-size: 13px; font-weight: 750; color: #0e5962;
+    }
+    #waNumaraKutu .wa-tumunu[hidden] { display: none; }
+    #waNumaraGonder[hidden] { display: none; }
+    #waNumaraKutu .wa-tumunu input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: #1f7f8c; cursor: pointer; }
     .wa-numara-liste button.wa-kisi {
       display: grid; gap: 2px; width: 100%; text-align: left; cursor: pointer;
       background: #fff; color: #1a4e58; border: 1px solid #c5d5de; border-radius: 10px; padding: 8px 10px;
@@ -1166,6 +1173,17 @@
     .wa-numara-liste button.wa-kisi b { font-size: 14px; color: #0e5962; }
     .wa-numara-liste button.wa-kisi span { font-size: 12px; font-weight: 650; color: #3a4a56; }
     .wa-numara-liste button.wa-kisi:hover { border-color: #0e5962; background: #f3fbfc; }
+    .wa-numara-liste label.wa-kisi {
+      display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: center;
+      width: 100%; text-align: left; cursor: pointer;
+      background: #fff; color: #1a4e58; border: 1px solid #c5d5de; border-radius: 10px; padding: 8px 10px;
+    }
+    .wa-numara-liste label.wa-kisi input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: #1f7f8c; cursor: pointer; }
+    .wa-numara-liste label.wa-kisi b { display: block; font-size: 14px; color: #0e5962; }
+    .wa-numara-liste label.wa-kisi .alt { display: block; font-size: 12px; font-weight: 650; color: #3a4a56; }
+    .wa-numara-liste label.wa-kisi:hover { border-color: #0e5962; background: #f3fbfc; }
+    #waNumaraUyari { margin: 0; font-size: 13px; line-height: 1.4; color: #9a3412; }
+    #waNumaraUyari[hidden] { display: none; }
     .hatirlatma-panel {
       width: min(420px, 100%);
       background: linear-gradient(180deg, #ffffff 0%, #f2f7f9 100%);
@@ -3299,10 +3317,15 @@
   <div id="waNumaraKutu" hidden>
     <div class="hatirlatma-panel" role="dialog" aria-labelledby="waNumaraBaslik">
       <h3 id="waNumaraBaslik">WhatsApp alıcısı</h3>
+      <label class="wa-tumunu" id="waTumunuSatir" hidden>
+        <input id="waTumunu" type="checkbox"> Tümünü seç
+      </label>
       <p id="waNumaraMetin" class="kur-metin"></p>
       <div class="wa-numara-liste" id="waNumaraListe"></div>
+      <p id="waNumaraUyari" hidden></p>
       <div class="butonlar">
         <button type="button" class="soluk" id="waNumaraIptal">Vazgeç</button>
+        <button type="button" id="waNumaraGonder" hidden>Gönder</button>
       </div>
     </div>
   </div>
@@ -12378,6 +12401,28 @@ ${"<" + "/script>"}</body></html>`);
       return rakam;
     }
 
+    function waKisiAlt(kisi) {
+      const altParca = [];
+      if (kisi.ad && kisi.adKaynak === "whatsapp") altParca.push("WhatsApp adı");
+      if (kisi.etiket) altParca.push(kisi.etiket);
+      if (kisi.ad) altParca.push(telefonYazi(kisi.telefon));
+      return altParca.join(" · ");
+    }
+
+    function waNumaraCokluGizle() {
+      const tumSatir = document.getElementById("waTumunuSatir");
+      const gonder = document.getElementById("waNumaraGonder");
+      const uyari = document.getElementById("waNumaraUyari");
+      const tum = document.getElementById("waTumunu");
+      if (tumSatir) tumSatir.hidden = true;
+      if (gonder) gonder.hidden = true;
+      if (uyari) {
+        uyari.hidden = true;
+        uyari.textContent = "";
+      }
+      if (tum) tum.checked = false;
+    }
+
     function teklifNumaraSec(kisiler) {
       return new Promise((resolve) => {
         const kutu = document.getElementById("waNumaraKutu");
@@ -12387,9 +12432,11 @@ ${"<" + "/script>"}</body></html>`);
           if (bitti) return;
           bitti = true;
           kutu.hidden = true;
+          waNumaraCokluGizle();
           liste.replaceChildren();
           resolve(kisi || null);
         };
+        waNumaraCokluGizle();
         liste.replaceChildren();
         document.getElementById("waNumaraMetin").textContent = "Rehberinizde kayıtlıysa o ad, değilse WhatsApp’ta görünen ad. Mesaj yalnızca seçtiğiniz kişiye gider.";
         for (const kisi of kisiler) {
@@ -12399,11 +12446,7 @@ ${"<" + "/script>"}</body></html>`);
           const ad = document.createElement("b");
           ad.textContent = kisi.ad || telefonYazi(kisi.telefon);
           const alt = document.createElement("span");
-          const altParca = [];
-          if (kisi.ad && kisi.adKaynak === "whatsapp") altParca.push("WhatsApp adı");
-          if (kisi.etiket) altParca.push(kisi.etiket);
-          if (kisi.ad) altParca.push(telefonYazi(kisi.telefon));
-          alt.textContent = altParca.join(" · ");
+          alt.textContent = waKisiAlt(kisi);
           btn.append(ad, alt);
           btn.onclick = () => kapat(kisi);
           liste.appendChild(btn);
@@ -12411,6 +12454,139 @@ ${"<" + "/script>"}</body></html>`);
         document.getElementById("waNumaraIptal").onclick = () => kapat(null);
         kutu.hidden = false;
       });
+    }
+
+    function teklifWhatsappAliciSec(kisiler) {
+      return new Promise((resolve) => {
+        const kutu = document.getElementById("waNumaraKutu");
+        const liste = document.getElementById("waNumaraListe");
+        const tumSatir = document.getElementById("waTumunuSatir");
+        const tum = document.getElementById("waTumunu");
+        const gonder = document.getElementById("waNumaraGonder");
+        const uyari = document.getElementById("waNumaraUyari");
+        let bitti = false;
+        const kapat = (secilen) => {
+          if (bitti) return;
+          bitti = true;
+          kutu.hidden = true;
+          waNumaraCokluGizle();
+          liste.replaceChildren();
+          resolve(secilen);
+        };
+        liste.replaceChildren();
+        document.getElementById("waNumaraMetin").textContent = "Kutuları işaretleyin. Birden fazla kişi seçebilirsiniz. Gönderimler art arda yapılmaz; her kişi arasında 1–2 dakika beklenir.";
+        const kutular = [];
+        for (const kisi of kisiler) {
+          const etiket = document.createElement("label");
+          etiket.className = "wa-kisi";
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.className = "wa-tik";
+          const yazi = document.createElement("span");
+          const ad = document.createElement("b");
+          ad.textContent = kisi.ad || telefonYazi(kisi.telefon);
+          const alt = document.createElement("span");
+          alt.className = "alt";
+          alt.textContent = waKisiAlt(kisi);
+          yazi.append(ad, alt);
+          etiket.append(input, yazi);
+          input.addEventListener("change", () => {
+            tum.checked = kutular.length > 0 && kutular.every((kutuEl) => kutuEl.checked);
+            uyari.hidden = true;
+          });
+          kutular.push(input);
+          liste.appendChild(etiket);
+        }
+        tum.checked = false;
+        tum.onchange = () => {
+          for (const input of kutular) input.checked = tum.checked;
+          uyari.hidden = true;
+        };
+        uyari.hidden = true;
+        tumSatir.hidden = false;
+        gonder.hidden = false;
+        gonder.onclick = () => {
+          const secilen = kisiler.filter((_, index) => kutular[index].checked);
+          if (!secilen.length) {
+            uyari.hidden = false;
+            uyari.textContent = "Göndermek için en az bir kişiyi işaretleyin.";
+            return;
+          }
+          kapat(secilen);
+        };
+        document.getElementById("waNumaraIptal").onclick = () => kapat(null);
+        kutu.hidden = false;
+        tum.focus();
+      });
+    }
+
+    function teklifWhatsappAralikMs(rastgele = Math.random()) {
+      const pay = Math.min(1, Math.max(0, Number(rastgele) || 0));
+      return 60000 + Math.min(60000, Math.floor(pay * 60001));
+    }
+
+    function teklifSureYazi(ms) {
+      const sn = Math.max(0, Math.ceil(Number(ms) / 1000));
+      const dk = Math.floor(sn / 60);
+      const kalan = sn % 60;
+      if (dk && kalan) return dk + " dk " + kalan + " sn";
+      if (dk) return dk + " dk";
+      return kalan + " sn";
+    }
+
+    function teklifBekle(ms, bildirim) {
+      const sure = Math.max(0, Number(ms) || 0);
+      const bas = Date.now();
+      return new Promise((resolve) => {
+        const adim = () => {
+          const kalan = sure - (Date.now() - bas);
+          if (kalan <= 0) {
+            if (bildirim) bildirim(0);
+            resolve();
+            return;
+          }
+          if (bildirim) bildirim(kalan);
+          setTimeout(adim, Math.min(1000, kalan));
+        };
+        adim();
+      });
+    }
+
+    function teklifWhatsappKisiHatasi(mesaj) {
+      return /WhatsApp'ta bulunamadı|uygun değil/.test(String(mesaj || ""));
+    }
+
+    async function teklifWhatsappSirala(kisiler, { gonder, bekle, aralik, durum }) {
+      const giden = [];
+      const hatalar = [];
+      for (let i = 0; i < kisiler.length; i += 1) {
+        const kisi = kisiler[i];
+        const ad = kisi.ad || telefonYazi(kisi.telefon);
+        if (i > 0) {
+          const ms = aralik();
+          await bekle(ms, (kalan) => {
+            durum(giden.length + "/" + kisiler.length + " gönderildi. Sonraki gönderim " + teklifSureYazi(kalan) + " sonra.");
+          });
+        }
+        durum(ad + " kişisine gönderiliyor… (" + (i + 1) + "/" + kisiler.length + ")");
+        try {
+          await gonder(kisi, i);
+          giden.push(ad);
+        } catch (error) {
+          const mesaj = error?.message || "gönderilemedi";
+          hatalar.push(ad + ": " + mesaj);
+          if (!teklifWhatsappKisiHatasi(mesaj)) break;
+        }
+      }
+      return { giden, hatalar };
+    }
+
+    function teklifWhatsappSonucYazi(giden, hatalar) {
+      const parca = [];
+      if (giden.length === 1) parca.push(giden[0] + " kişisine fiyat teklifi gönderildi.");
+      else if (giden.length) parca.push(giden.length + " kişiye fiyat teklifi gönderildi.");
+      if (hatalar.length) parca.push("Gönderilemeyen: " + hatalar.join(" · "));
+      return parca.join(" ") || "WhatsApp gönderilemedi.";
     }
 
     function teklifYazdirStili() {
@@ -12502,24 +12678,35 @@ ${"<" + "/script>"}</body></html>`);
           throw new Error(body.dolu ? "Cari kartındaki numaralar WhatsApp için uygun değil." : "Cari kartında telefon yok.");
         }
         durum.textContent = "";
-        const kisi = await teklifNumaraSec(kisiler);
-        if (!kisi) return;
-        durum.textContent = (kisi.ad || "Seçilen numara") + " için PDF hazırlanıyor…";
+        const secilen = await teklifWhatsappAliciSec(kisiler);
+        if (!secilen || !secilen.length) {
+          durum.textContent = "Gönderim iptal edildi.";
+          return;
+        }
+        durum.textContent = secilen.length > 1
+          ? secilen.length + " kişi için PDF hazırlanıyor…"
+          : (secilen[0].ad || "Seçilen numara") + " için PDF hazırlanıyor…";
         if (teklifDizaynAcik) frDizaynKaydet();
         await teklifGorselleriHazirla();
         const html = await teklifPdfHtml();
         const dosya = "fiyat-teklifi-" + String(teklifForm.belge || "taslak").replace(/[\\/:*?"<>|]/g, "").slice(0, 40) + ".pdf";
-        await getir("/api/whatsapp-gonder", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            telefonlar: [kisi.telefon],
-            html,
-            ozet: teklifWhatsappMetin(kisi),
-            dosyaAdi: dosya,
+        const sonuc = await teklifWhatsappSirala(secilen, {
+          aralik: () => teklifWhatsappAralikMs(),
+          bekle: teklifBekle,
+          durum: (yazi) => { durum.textContent = yazi; },
+          gonder: (kisi, sira) => getir("/api/whatsapp-gonder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              telefonlar: [kisi.telefon],
+              html,
+              ozet: teklifWhatsappMetin(kisi),
+              dosyaAdi: dosya,
+              teklifAra: sira > 0,
+            }),
           }),
         });
-        durum.textContent = (kisi.ad || telefonYazi(kisi.telefon)) + " kişisine fiyat teklifi gönderildi.";
+        durum.textContent = teklifWhatsappSonucYazi(sonuc.giden, sonuc.hatalar);
       } catch (error) {
         durum.textContent = error.message || "WhatsApp gönderilemedi.";
       } finally {
