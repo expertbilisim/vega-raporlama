@@ -4358,12 +4358,15 @@ async function htmlPdf(html) {
 }
 
 const WHATSAPP_ARALIK_MS = 5 * 60 * 1000;
+const WHATSAPP_TEKLIF_ARALIK_MS = 60 * 1000;
 let waSonGonderim = 0;
 let waSirasi = Promise.resolve();
 
-function whatsappSirayaAl(islem) {
+function whatsappSirayaAl(islem, aralikMs = WHATSAPP_ARALIK_MS) {
+  const istenen = Number(aralikMs);
+  const aralik = Math.min(WHATSAPP_ARALIK_MS, Math.max(0, Number.isFinite(istenen) ? istenen : WHATSAPP_ARALIK_MS));
   const siradaki = waSirasi.then(async () => {
-    const kalan = waSonGonderim ? WHATSAPP_ARALIK_MS - (Date.now() - waSonGonderim) : 0;
+    const kalan = waSonGonderim ? aralik - (Date.now() - waSonGonderim) : 0;
     if (kalan > 0) await new Promise((resolve) => setTimeout(resolve, kalan));
     try {
       return await islem();
@@ -4375,9 +4378,9 @@ function whatsappSirayaAl(islem) {
   return siradaki;
 }
 
-async function whatsappPdf(telefon, pdf, dosyaAdi, ozet) {
+async function whatsappPdf(telefon, pdf, dosyaAdi, ozet, aralikMs) {
   if (wa.durum !== "bagli" || !wa.sock) throw new Error("Önce telefonu QR ile bağlayın.");
-  return whatsappSirayaAl(() => whatsappPdfGonder(telefon, pdf, dosyaAdi, ozet));
+  return whatsappSirayaAl(() => whatsappPdfGonder(telefon, pdf, dosyaAdi, ozet), aralikMs);
 }
 
 async function whatsappPdfGonder(telefon, pdf, dosyaAdi, ozet) {
@@ -6760,9 +6763,10 @@ WHERE Id = ${id} AND ISNULL(Deleted, 0) = 0;
       let adet = 0;
       let sonId = "";
       const hatalar = [];
+      const aralik = body.teklifAra === true ? WHATSAPP_TEKLIF_ARALIK_MS : WHATSAPP_ARALIK_MS;
       for (const no of numaralar) {
         try {
-          const sonuc = await whatsappPdf(no, pdf, dosyaAdi, ozet);
+          const sonuc = await whatsappPdf(no, pdf, dosyaAdi, ozet, aralik);
           sonId = sonuc.id;
           adet += 1;
         } catch (error) {
