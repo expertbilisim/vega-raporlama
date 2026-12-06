@@ -1,6 +1,6 @@
 const { execFile, execFileSync, spawn } = require("node:child_process");
 const { createHash, randomBytes } = require("node:crypto");
-const { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, unlinkSync, rmSync } = require("node:fs");
+const { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, unlinkSync, rmSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { createConnection } = require("node:net");
 const { networkInterfaces, tmpdir } = require("node:os");
@@ -3973,20 +3973,72 @@ async function githubSonSurum() {
   }
 }
 
-async function dosyaIndir(url, hedef) {
-  const yanit = await fetch(url, {
-    headers: { "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM, Accept: "application/octet-stream" },
-    redirect: "follow",
-  });
-  if (!yanit.ok) throw new Error("İndirme başarısız (" + yanit.status + ").");
+function guncellemePaketiTamMi(boyut, beklenen) {
+  const gelen = Number(boyut) || 0;
+  const istenen = Number(beklenen) || 0;
+  if (gelen < 1024 * 1024) return false;
+  if (!istenen) return true;
+  return gelen >= istenen - 4096;
+}
+
+function indirmeBasligi(bas) {
+  const headers = {
+    "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM,
+    Accept: "application/octet-stream",
+  };
+  const ofset = Number(bas) || 0;
+  if (ofset > 0) headers.Range = "bytes=" + ofset + "-";
+  return headers;
+}
+
+function bekleyenGuncellemeExe() {
+  const kok = join(kurulumKok(), "guncelleme");
+  if (!existsSync(kok)) return null;
+  let secilen = null;
+  for (const ad of readdirSync(kok)) {
+    const es = /^VegaRaporlama-(\d+\.\d+\.\d+)\.exe$/i.exec(ad);
+    if (!es || surumKarsilastir(UYGULAMA_SURUM, es[1]) >= 0) continue;
+    const yol = join(kok, ad);
+    let boyut = 0;
+    try { boyut = statSync(yol).size; } catch { continue; }
+    if (!guncellemePaketiTamMi(boyut, 0)) continue;
+    if (!secilen || surumKarsilastir(secilen.surum, es[1]) < 0) secilen = { yol, surum: es[1], boyut };
+  }
+  return secilen;
+}
+
+async function dosyaIndir(url, hedef, beklenen) {
   mkdirSync(dirname(hedef), { recursive: true });
+  const istenen = Number(beklenen) || 0;
+  if (existsSync(hedef) && guncellemePaketiTamMi(statSync(hedef).size, istenen)) {
+    return statSync(hedef).size;
+  }
   const gecici = hedef + ".part";
-  try { unlinkSync(gecici); } catch { /* yok */ }
+  if (existsSync(gecici) && guncellemePaketiTamMi(statSync(gecici).size, istenen)) {
+    try { unlinkSync(hedef); } catch { /* yok */ }
+    renameSync(gecici, hedef);
+    return statSync(hedef).size;
+  }
+  let bas = existsSync(gecici) ? statSync(gecici).size : 0;
+  let yanit = await fetch(url, { headers: indirmeBasligi(bas), redirect: "follow" });
+  if (bas > 0 && yanit.status === 200) {
+    bas = 0;
+    try { unlinkSync(gecici); } catch { /* yok */ }
+    yanit = await fetch(url, { headers: indirmeBasligi(0), redirect: "follow" });
+  }
+  if (bas > 0 && yanit.status !== 206) throw new Error("İndirme sürdürülemedi (" + yanit.status + ").");
+  if (bas === 0 && !yanit.ok) throw new Error("İndirme başarısız (" + yanit.status + ").");
   const buf = Buffer.from(await yanit.arrayBuffer());
-  if (buf.length < 1024 * 1024) throw new Error("İndirilen dosya çok küçük (" + buf.length + ").");
-  writeFileSync(gecici, buf);
+  if (bas === 0) writeFileSync(gecici, buf);
+  else appendFileSync(gecici, buf);
+  const boyut = statSync(gecici).size;
+  if (istenen && boyut + 4096 < istenen) {
+    throw new Error("İndirme yarım kaldı (" + boyut + "/" + istenen + ").");
+  }
+  if (boyut < 1024 * 1024) throw new Error("İndirilen dosya çok küçük (" + boyut + ").");
   try { unlinkSync(hedef); } catch { /* yok */ }
   renameSync(gecici, hedef);
+  return boyut;
 }
 
 function guncellemeUygulanabilirMi() {
@@ -4008,7 +4060,6 @@ function exeDosyasiniSessizGuncelle(yeniExe) {
   } catch { /* kilitli olabilir */ }
   copyFileSync(yeniExe, hedef);
   try { if (existsSync(yedek)) unlinkSync(yedek); } catch { /* ok */ }
-  try { unlinkSync(yeniExe); } catch { /* ok */ }
   masaustuUygulamaIlkAcilisGuncelle();
 }
 
@@ -4130,7 +4181,6 @@ function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
     "}",
     "Yaz 'kopyalandi'",
     "Unblock-File -LiteralPath $hedef -ErrorAction SilentlyContinue",
-    "Remove-Item -LiteralPath $yeni -Force -ErrorAction SilentlyContinue",
     "Remove-Item -LiteralPath $eski -Force -ErrorAction SilentlyContinue",
     "Ac",
     "Yaz 'bitti'",
@@ -4157,7 +4207,7 @@ function guncellemeUygulayiciyiBaslat(ps1) {
   return child;
 }
 
-function guncellemeBetikDene() {
+async function guncellemeBetikDene() {
   const yol = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\VegaRaporlama.exe";
   const yeni = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\guncelleme\\VegaRaporlama-1.2.14.exe";
   const betik = guncellemePsBetik({
@@ -4181,6 +4231,12 @@ function guncellemeBetikDene() {
   if (!betik.includes("VegaRaporlama-1.2.14.exe")) sorun.push("indirilen dosya yok");
   if (betik.includes("guncelle-baslat.vbs")) sorun.push("eski vbs başlatıcı duruyor");
   if (!betik.includes("\r\nAc\r\nYaz 'bitti'")) sorun.push("kopyadan sonra açılmıyor");
+  if (betik.includes("Remove-Item -LiteralPath $yeni")) sorun.push("indirilen paket siliniyor");
+  if (!guncellemePaketiTamMi(90 * 1024 * 1024, 90 * 1024 * 1024)) sorun.push("tam paket reddedildi");
+  if (guncellemePaketiTamMi(10 * 1024 * 1024, 90 * 1024 * 1024)) sorun.push("yarım paket tam sayıldı");
+  if (!guncellemePaketiTamMi(2 * 1024 * 1024, 0)) sorun.push("boyutsuz paket reddedildi");
+  if (indirmeBasligi(500).Range !== "bytes=500-") sorun.push("sürdürme başlığı yok");
+  if (indirmeBasligi(0).Range) sorun.push("sıfırda range olmamalı");
   if (!secenek.detached) sorun.push("başlatıcı ayrılmıyor");
   if (secenek.stdio !== "ignore") sorun.push("stdio");
   if (portCakismaKarar(1, true) !== "pencere") sorun.push("canlı kapı pencere açmalı");
@@ -4190,8 +4246,50 @@ function guncellemeBetikDene() {
     console.error(sorun.join("\n"));
     process.exit(1);
   }
+  await guncellemeIndirDene();
   console.log("guncelleme betik tamam");
   process.exit(0);
+}
+
+async function guncellemeIndirDene() {
+  const kok = join(tmpdir(), "vega-indir-dene-" + randomBytes(4).toString("hex"));
+  mkdirSync(kok, { recursive: true });
+  const govde = Buffer.alloc(1024 * 1024 + 128, 7);
+  let istek = 0;
+  const sunucu = createServer((req, res) => {
+    istek += 1;
+    const aralik = String(req.headers.range || "");
+    if (aralik.startsWith("bytes=")) {
+      const bas = Number(aralik.slice(6).split("-")[0]) || 0;
+      const parca = govde.subarray(bas);
+      res.writeHead(206, {
+        "Content-Length": parca.length,
+        "Content-Range": "bytes " + bas + "-" + (govde.length - 1) + "/" + govde.length,
+      });
+      res.end(parca);
+      return;
+    }
+    res.writeHead(200, { "Content-Length": govde.length });
+    res.end(govde);
+  });
+  await new Promise((resolve) => sunucu.listen(0, "127.0.0.1", resolve));
+  const adres = sunucu.address();
+  const url = "http://127.0.0.1:" + adres.port + "/VegaRaporlama.exe";
+  const hedef = join(kok, "VegaRaporlama-9.9.9.exe");
+  try {
+    writeFileSync(hedef + ".part", govde.subarray(0, 200000));
+    const boyut = await dosyaIndir(url, hedef, govde.length);
+    if (boyut !== govde.length || !readFileSync(hedef).equals(govde)) {
+      throw new Error("yarım indirme tamamlanmadı");
+    }
+    if (existsSync(hedef + ".part")) throw new Error("parça dosyası duruyor");
+    const once = istek;
+    const tekrar = await dosyaIndir(url, hedef, govde.length);
+    if (tekrar !== govde.length || istek !== once) throw new Error("tam paket yeniden istendi");
+  } finally {
+    await new Promise((resolve) => sunucu.close(resolve));
+    rmSync(kok, { recursive: true, force: true });
+  }
 }
 
 function exeGuncellemesiniUygula(yeniExe) {
@@ -4235,19 +4333,28 @@ async function guncellemeKontrolEt(otomatikUygula = true) {
       return guncellemeDurumAl();
     }
     guncellemeDurum.durum = "var";
-    guncellemeDurum.mesaj = "Yeni sürüm var: v" + son.surum + " — indiriliyor…";
+    guncellemeDurum.mesaj = "Yeni sürüm var: v" + son.surum + ".";
     if (!otomatikUygula) return guncellemeDurumAl();
     if (!guncellemeUygulanabilirMi()) {
       guncellemeDurum.mesaj = "Yeni sürüm v" + son.surum + " (kurulu uygulamada açıkken otomatik iner).";
       return guncellemeDurumAl();
     }
     if (!kuruluExeYolu()) throw new Error("Kurulu VegaRaporlama.exe bulunamadı.");
-    guncellemeDurum.durum = "indiriliyor";
-    guncellemeDurum.mesaj = "v" + son.surum + " indiriliyor (program açıkken)…";
     const kok = join(kurulumKok(), "guncelleme");
     mkdirSync(kok, { recursive: true });
     const hedef = join(kok, "VegaRaporlama-" + son.surum + ".exe");
-    await dosyaIndir(son.url, hedef);
+    const hazirBoyut = existsSync(hedef) ? statSync(hedef).size : 0;
+    if (guncellemePaketiTamMi(hazirBoyut, son.boyut)) {
+      guncellemeLogYaz("indirilmis paket kullanildi: " + hazirBoyut);
+      guncellemeDurum.mesaj = "v" + son.surum + " daha önce indirilmiş, kuruluyor…";
+    } else {
+      guncellemeDurum.durum = "indiriliyor";
+      const parca = existsSync(hedef + ".part") ? statSync(hedef + ".part").size : 0;
+      guncellemeDurum.mesaj = parca > 0
+        ? "v" + son.surum + " indirilmesi sürdürülüyor…"
+        : "v" + son.surum + " indiriliyor (program açıkken)…";
+      await dosyaIndir(son.url, hedef, son.boyut);
+    }
     const boyut = statSync(hedef).size;
     if (boyut < 1024 * 1024) throw new Error("İndirilen dosya çok küçük.");
     guncellemeDurum.durum = "uygulaniyor";
@@ -4265,6 +4372,22 @@ async function guncellemeKontrolEt(otomatikUygula = true) {
     }
     return guncellemeDurumAl();
   } catch (error) {
+    const yerel = otomatikUygula ? bekleyenGuncellemeExe() : null;
+    if (yerel && guncellemeUygulanabilirMi() && kuruluExeYolu()) {
+      guncellemeLogYaz("indirilmis paket, ag atlandi: " + yerel.yol);
+      guncellemeDurum.yeniSurum = yerel.surum;
+      guncellemeDurum.durum = "uygulaniyor";
+      guncellemeDurum.mesaj = "v" + yerel.surum + " daha önce indirilmiş, kuruluyor…";
+      if (paketMi() || /VegaRaporlama\.exe$/i.test(basename(process.execPath || ""))) {
+        exeGuncellemesiniUygula(yerel.yol);
+      } else {
+        exeDosyasiniSessizGuncelle(yerel.yol);
+        guncellemeDurum.durum = "guncel";
+        guncellemeDurum.mesaj = "Masaüstü uygulama güncellendi (v" + yerel.surum + ").";
+        guncellemeDurum.surum = yerel.surum;
+      }
+      return guncellemeDurumAl();
+    }
     guncellemeDurum.durum = "hata";
     guncellemeDurum.mesaj = error.message || "Güncelleme başarısız.";
     guncellemeLogYaz("hata: " + guncellemeDurum.mesaj);
@@ -8872,7 +8995,10 @@ function portaBaglanabiliyor() {
 if (process.argv.includes("--google-senkron-arka")) {
   googleArkaPlanSenkronCalistirVeCik();
 } else if (process.argv.includes("--guncelleme-betik-dene")) {
-  guncellemeBetikDene();
+  guncellemeBetikDene().catch((error) => {
+    console.error(error && error.stack ? error.stack : error);
+    process.exit(1);
+  });
 } else {
 server.on("error", (error) => {
   if (error.code === "EADDRINUSE") {
