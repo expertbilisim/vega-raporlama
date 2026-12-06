@@ -1,11 +1,12 @@
 "use strict";
 
 const { spawn, execFileSync } = require("node:child_process");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
 const kok = join(__dirname, "..");
+const lisans = require("../lisans.js");
 
 function bekle(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,8 +105,39 @@ async function main() {
       throw new Error("Kurulum lisans sayfasına düşmedi.");
     }
     const html = await iste(lisansAdres + "/");
-    if (!String(html.body).includes("Dosya indir") || !String(html.body).includes(kurulumId)) {
-      throw new Error("Lisans sayfasında kurulum veya Dosya indir yok.");
+    if (!String(html.body).includes("Dosya indir") || !String(html.body).includes(kurulumId) || !String(html.body).includes("Kurulum kodu")) {
+      throw new Error("Lisans sayfasında kurulum, kod alanı veya Dosya indir yok.");
+    }
+    if (!String(sayfa.body).includes("Kurulum kodu")) {
+      throw new Error("Uygulama kurulum kodunu göstermiyor.");
+    }
+
+    const anahtarDosya = join(veri, "ozel-anahtar.pem");
+    const anahtarOnce = readFileSync(anahtarDosya);
+    const acikOnce = await iste(lisansAdres + "/api/acik-anahtar");
+    const uzakKod = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+    const uzak = await iste(`${lisansAdres}/api/dosya?kurulum=${encodeURIComponent("{" + uzakKod + "}")}&bitis=2099-06-01`);
+    if (uzak.status !== 200 || !String(uzak.body).startsWith("VRL1\n")) {
+      throw new Error("Yazılan kurulum kodu için dosya inmedi: " + uzak.status);
+    }
+    const cozum = lisans.vrlCoz(uzak.body, acikOnce.body.anahtar, uzakKod.toLowerCase());
+    if (!cozum.ok || cozum.bitis !== "2099-06-01") {
+      throw new Error("Yazılan kodun dosyası o kuruluma bağlı değil: " + JSON.stringify(cozum));
+    }
+    const baskaCozum = lisans.vrlCoz(uzak.body, acikOnce.body.anahtar, kurulumId);
+    if (baskaCozum.ok || baskaCozum.mesaj !== "Bu lisans dosyası bu bilgisayar için değil.") {
+      throw new Error("Yazılan kodun dosyası başka kuruluma da uydu.");
+    }
+    const yazilanlar = await iste(lisansAdres + "/api/kurulumlar");
+    if (!(yazilanlar.body.kurulumlar || []).some((item) => item.kurulumId === uzakKod.toLowerCase())) {
+      throw new Error("Yazılan kurulum kodu listeye düşmedi.");
+    }
+    if (!readFileSync(anahtarDosya).equals(anahtarOnce) || (await iste(lisansAdres + "/api/acik-anahtar")).body.parmak !== acikOnce.body.parmak) {
+      throw new Error("İmza anahtarı değişti.");
+    }
+    const kotu = await iste(`${lisansAdres}/api/dosya?kurulum=kisa&bitis=2099-01-01`);
+    if (kotu.status !== 400 || kotu.body.error !== "Kurulum kodu geçersiz.") {
+      throw new Error("Geçersiz kurulum kodu reddedilmedi: " + JSON.stringify(kotu.body));
     }
 
     const gecerliDosya = await iste(`${lisansAdres}/api/dosya?kurulum=${kurulumId}&bitis=2099-01-01`);

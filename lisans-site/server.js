@@ -40,6 +40,28 @@ function okuGovde(req, limit) {
   });
 }
 
+function htmlIstiyor(req) {
+  return String(req.headers.accept || "").includes("text/html");
+}
+
+function hataSayfasi(res, status, mesaj) {
+  const govde = `<!DOCTYPE html>
+<html lang="tr">
+<head><meta charset="utf-8"><title>Lisans</title></head>
+<body>
+  <p>${htmlKac(mesaj)}</p>
+  <p><a href="/">Lisans sayfasına dön</a></p>
+</body>
+</html>`;
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(govde);
+}
+
+function dosyaHatasi(req, res, status, mesaj) {
+  if (htmlIstiyor(req)) return hataSayfasi(res, status, mesaj);
+  json(res, status, { error: mesaj });
+}
+
 function json(res, status, body) {
   const raw = JSON.stringify(body);
   res.writeHead(status, {
@@ -85,7 +107,7 @@ const acikAnahtar = lisans.acikAnahtarYaz(lisans.acikAnahtariTuret(ozelAnahtar))
 const parmak = lisans.anahtarParmak(acikAnahtar);
 
 function kurulumIdTemiz(deger) {
-  const id = String(deger || "").trim().toLowerCase();
+  const id = String(deger || "").trim().toLowerCase().replace(/[{}\s]/g, "");
   return /^[a-z0-9-]{8,80}$/.test(id) ? id : "";
 }
 
@@ -128,7 +150,7 @@ function sayfa() {
       const id = htmlKac(item.kurulumId);
       return `<tr>
         <td><b>${htmlKac(item.makine || "Bilgisayar")}</b><br><span class="soluk">${id}</span></td>
-        <td>Vega Raporlama<br><span class="soluk">v${htmlKac(item.surum || "")}</span></td>
+        <td>Vega Raporlama${item.surum ? `<br><span class="soluk">v${htmlKac(item.surum)}</span>` : ""}</td>
         <td>${htmlKac(saatYazi(item.gorulme) || "—")}</td>
         <td>${item.bitis ? htmlKac(lisans.tarihYazi(item.bitis)) : "—"}</td>
         <td>
@@ -159,8 +181,13 @@ function sayfa() {
     th { font-size: 12px; color: #5c6b7a; font-weight: 650; }
     .soluk { color: #8a9099; font-size: 12px; font-weight: 500; word-break: break-all; }
     .bos { color: #5c6b7a; padding: 22px 12px; }
-    form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    input[type="date"] { border: 1px solid #b7c9d2; border-radius: 8px; padding: 6px 8px; font: inherit; }
+    .baska { margin: 0 0 16px; padding: 14px 16px; background: #fff; border: 1px solid #d5dde5; }
+    .baska h2 { margin: 0; font-size: 16px; }
+    .baska p { margin: 6px 0 10px; }
+    form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+    label.kod { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 650; color: #143e48; }
+    input[type="date"], input[type="text"] { border: 1px solid #b7c9d2; border-radius: 8px; padding: 6px 8px; font: inherit; }
+    input[type="text"] { min-width: min(100%, 340px); }
     button { border: 1px solid #1f7f8c; background: #1f7f8c; color: #fff; border-radius: 8px; padding: 7px 12px; font: inherit; font-weight: 650; cursor: pointer; }
   </style>
 </head>
@@ -171,6 +198,19 @@ function sayfa() {
     <p class="anahtar">İmza anahtarı: ${htmlKac(parmak)}. Bu anahtarın dosyası silinirse daha önce indirilen lisanslar geçersiz olur.</p>
   </header>
   <main>
+    <section class="baska">
+      <h2>Başka bilgisayar</h2>
+      <p>Karşı bilgisayardaki kurulum kodunu yazın. Dosya indir, o koda bağlı imzalı .vrl verir. Kodu Vega Raporlama girişinde veya Ayarlar → Lisans altında görürsünüz.</p>
+      <form method="get" action="/api/dosya">
+        <label class="kod">Kurulum kodu
+          <input name="kurulum" type="text" required minlength="8" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Kurulum kodu" aria-label="Kurulum kodu">
+        </label>
+        <label class="kod">Bitiş
+          <input type="date" name="bitis" value="${htmlKac(varsayilan)}" required aria-label="Bitiş">
+        </label>
+        <button type="submit">Dosya indir</button>
+      </form>
+    </section>
     <table>
       <thead>
         <tr><th>Kurulum</th><th>Ürün</th><th>Son görülme</th><th>Süre</th><th>Dosya</th></tr>
@@ -226,18 +266,25 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/dosya") {
       const kurulumId = kurulumIdTemiz(url.searchParams.get("kurulum"));
       const bitis = String(url.searchParams.get("bitis") || "");
-      const liste = kurulumlariOku();
-      const kayit = kurulumId && liste[kurulumId];
-      if (!kayit) {
-        json(res, 404, { error: "Kurulum yok." });
+      if (!kurulumId) {
+        dosyaHatasi(req, res, 400, "Kurulum kodu geçersiz.");
         return;
       }
       if (!tarihGecerli(bitis)) {
-        json(res, 400, { error: "Bitiş tarihi seçin." });
+        dosyaHatasi(req, res, 400, "Bitiş tarihi seçin.");
         return;
       }
+      const liste = kurulumlariOku();
+      const once = liste[kurulumId] || {};
       const dosya = lisans.vrlUret({ kurulumId, bitis }, ozelAnahtar);
-      liste[kurulumId] = { ...kayit, bitis };
+      liste[kurulumId] = {
+        kurulumId,
+        urun: lisans.URUN,
+        makine: once.makine || "Başka bilgisayar",
+        surum: once.surum || "",
+        gorulme: once.gorulme || "",
+        bitis,
+      };
       kurulumlariYaz(liste);
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",

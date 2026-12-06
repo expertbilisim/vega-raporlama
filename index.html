@@ -86,6 +86,7 @@
     .guncelleme-yazi.hata { color: #b42318; }
     .lisans-giris { margin-top: 12px; text-align: center; }
     .lisans-giris p { margin: 0 0 8px; color: #8a4b12; font-size: 13px; font-weight: 650; }
+    .lisans-kod { margin: 0 0 8px; color: #143e48; font: 12px Consolas, "Segoe UI", monospace; font-weight: 650; word-break: break-all; user-select: all; }
     .lisans-dosya {
       display: inline-block; cursor: pointer;
       border: 1px solid #1f7f8c; background: #1f7f8c; color: #fff;
@@ -2390,6 +2391,7 @@
         <p class="guncelleme-yazi" id="guncellemeYazi"></p>
         <div id="lisansGiris" class="lisans-giris" hidden>
           <p id="lisansGirisYazi">Lisans süresi doldu.</p>
+          <p id="lisansGirisKod" class="lisans-kod" hidden></p>
           <label class="lisans-dosya" for="lisansGirisDosya">Dosya seç</label>
           <input id="lisansGirisDosya" type="file" accept=".vrl" hidden>
         </div>
@@ -2483,6 +2485,7 @@
         <div class="ayar-bolum">
           <strong>Lisans</strong>
           <p id="ayarLisansYazi">Lisans okunuyor…</p>
+          <p id="ayarLisansKod" class="lisans-kod" hidden></p>
           <label class="ayar-logo-yukle" for="ayarLisansDosya">Dosya seç</label>
           <input id="ayarLisansDosya" type="file" accept=".vrl" hidden>
         </div>
@@ -3944,12 +3947,21 @@
       document.getElementById("hata").textContent = mesaj || "";
     }
 
+    function lisansKodYaz(el, kod) {
+      if (!el) return;
+      const temiz = String(kod || "").trim();
+      el.hidden = !temiz;
+      el.textContent = temiz ? "Kurulum kodu: " + temiz : "";
+    }
+
     function lisansEkranaYaz(body) {
       const yazi = body?.mesaj || (body?.gecerli ? "Lisans geçerli." : "Lisans süresi doldu.");
       const ayar = document.getElementById("ayarLisansYazi");
       if (ayar) ayar.textContent = yazi;
       const girisYazi = document.getElementById("lisansGirisYazi");
       if (girisYazi) girisYazi.textContent = yazi;
+      lisansKodYaz(document.getElementById("lisansGirisKod"), body?.kurulumId);
+      lisansKodYaz(document.getElementById("ayarLisansKod"), body?.kurulumId);
       const kutu = document.getElementById("lisansGiris");
       if (kutu) kutu.hidden = Boolean(body?.gecerli);
     }
