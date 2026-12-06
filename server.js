@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.14";
+const UYGULAMA_SURUM = "1.2.29";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -3776,7 +3776,7 @@ function kuruluBaslatVbsIcerik() {
     'End If',
     'If fso.FileExists(exe) Then',
     '  sh.CurrentDirectory = klasor',
-    '  sh.Run """" & exe & """", 0, False',
+    '  sh.Run """" & exe & """", 1, False',
     'Else',
     '  MsgBox "VegaRaporlama.exe bulunamadı.", vbExclamation, "Vega Raporlama"',
     'End If',
@@ -3823,7 +3823,7 @@ function masaustuBaslatVbsIcerik() {
     '  Else',
     '    cmd = "cmd /c start http://127.0.0.1:3850/"',
     '  End If',
-    '  sh.Run cmd, 0, False',
+    '  sh.Run cmd, 1, False',
     'End Sub',
     'Function PortAcik()',
     '  On Error Resume Next',
@@ -3866,42 +3866,88 @@ function masaustuBaslatVbsIcerik() {
   ].join("\r\n");
 }
 
-function masaustuKisorYolGuncelle() {
-  const desk = masaustuKok();
-  if (!existsSync(desk)) return;
-  const lnk = join(desk, "Vega Raporlama.lnk");
+function masaustuKisayolBetigi({ vbs, klasor, simge, logla, ekstra }) {
+  const satir = [
+    "$masaListe = New-Object System.Collections.Generic.List[string]",
+    "function MasaEkle([string]$yol) {",
+    "  if (-not $yol) { return }",
+    "  if (-not (Test-Path -LiteralPath $yol)) { return }",
+    "  if (-not $masaListe.Contains($yol)) { [void]$masaListe.Add($yol) }",
+    "}",
+    "MasaEkle ([Environment]::GetFolderPath('Desktop'))",
+    "MasaEkle (Join-Path $env:USERPROFILE 'Desktop')",
+    "MasaEkle (Join-Path $env:USERPROFILE 'Masaüstü')",
+    "MasaEkle (Join-Path $env:USERPROFILE 'OneDrive\\Desktop')",
+    "MasaEkle (Join-Path $env:USERPROFILE 'OneDrive\\Masaüstü')",
+    "Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'OneDrive*' } | ForEach-Object {",
+    "  MasaEkle (Join-Path $_.FullName 'Desktop')",
+    "  MasaEkle (Join-Path $_.FullName 'Masaüstü')",
+    "}",
+  ];
+  for (const yol of ekstra || []) satir.push("MasaEkle " + psTekTirnak(yol));
+  satir.push(
+    `$vbs = ${psTekTirnak(vbs)}`,
+    `$klasor = ${psTekTirnak(klasor)}`,
+    `$simge = ${psTekTirnak(simge || "")}`,
+    "foreach ($masa in $masaListe) {",
+    "  $lnk = Join-Path $masa 'Vega Raporlama.lnk'",
+    "  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)",
+    "  $s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'",
+    "  $s.Arguments = '\"' + $vbs + '\"'",
+    "  $s.WorkingDirectory = $klasor",
+    "  $s.Description = 'Vega Raporlama'",
+    "  $s.WindowStyle = 1",
+    "  if ($simge) { $s.IconLocation = $simge + ',0' }",
+    "  $s.Save()",
+    "  Copy-Item -LiteralPath $vbs -Destination (Join-Path $masa 'Vega Raporlama.vbs') -Force -ErrorAction SilentlyContinue",
+  );
+  if (logla) satir.push("  Yaz ('masaustu ' + $lnk)");
+  satir.push("}");
+  return satir;
+}
+
+function masaustuSimgeYolu() {
   const kurulum = kurulumKok();
-  const exe = join(kurulum, "VegaRaporlama.exe");
-  const ico = ilkVarolan([
+  return ilkVarolan([
     join(kurulum, "expert-bilisim.ico"),
     join(kaynakKok(), "assets", "expert-bilisim.ico"),
     join(kaynakKok(), "expert-bilisim.ico"),
-  ]);
-  // Doğrudan exe Windows Terminal'de siyah konsol açar. Her zaman gizli vbs.
-  const hedefExe = existsSync(exe) ? exe : "";
-  const hedefVbs = join(kurulum, "baslat.vbs");
-  const icoSatir = ico
-    ? `$s.IconLocation = '${String(ico).replace(/'/g, "''")},0'`
-    : (hedefExe ? `$s.IconLocation = '${hedefExe.replace(/'/g, "''")},0'` : "");
-  const ps = [
-    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${lnk.replace(/'/g, "''")}')`,
-    `$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'`,
-    `$s.Arguments = '//B "${hedefVbs.replace(/'/g, "''")}"'`,
-    `$s.WorkingDirectory = '${kurulum.replace(/'/g, "''")}'`,
-    `$s.Description = 'Vega Raporlama'`,
-    `$s.WindowStyle = 7`,
-    icoSatir,
-    `$s.Save()`,
-  ].filter(Boolean).join("; ");
+  ]) || "";
+}
+
+function calisanExeKurulumaYaz() {
+  const kaynak = process.execPath || "";
+  if (!/VegaRaporlama\.exe$/i.test(basename(kaynak)) || !existsSync(kaynak)) return "";
+  const hedef = join(kurulumKok(), "VegaRaporlama.exe");
+  mkdirSync(dirname(hedef), { recursive: true });
+  if (kaynak.toLowerCase() === hedef.toLowerCase()) return hedef;
+  try { copyFileSync(kaynak, hedef); } catch { /* çalışan dosya kopyalanamadı */ }
+  return hedef;
+}
+
+function masaustuKisorYolGuncelle() {
+  const kurulum = kurulumKok();
+  const vbs = join(kurulum, "baslat.vbs");
+  if (!existsSync(vbs)) return;
+  const ps1 = join(kurulum, "masaustu-kisayol.ps1");
+  const govde = masaustuKisayolBetigi({
+    vbs,
+    klasor: kurulum,
+    simge: masaustuSimgeYolu(),
+    logla: false,
+  }).join("\r\n");
   try {
-    execFileSync("powershell.exe", [
-      "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps,
+    mkdirSync(kurulum, { recursive: true });
+    writeFileSync(ps1, "\uFEFF" + govde, "utf8");
+    execFileSync(powershellYolu(), [
+      "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1,
     ], { windowsHide: true, timeout: 15000 });
   } catch { /* kısayol yazılamadı */ }
 }
 
 function masaustuUygulamaIlkAcilisGuncelle() {
   try {
+    calisanExeKurulumaYaz();
     const kurulum = kurulumKok();
     mkdirSync(kurulum, { recursive: true });
     const vbsKurulum = join(kurulum, "baslat.vbs");
@@ -4082,8 +4128,16 @@ function portCakismaKarar(deneme, baglantiVar) {
   return "yeniden";
 }
 
-function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
+function guncellemePsBetik({ hedef, yeniExe, log, pid, port, kurulumExe, vbsYol, masaustuEk }) {
   const dinleme = Number(port) || 3850;
+  const vbsGovde = kuruluBaslatVbsIcerik().replace(/\s+$/, "");
+  const kisayol = masaustuKisayolBetigi({
+    vbs: vbsYol || join(dirname(hedef), "baslat.vbs"),
+    klasor: dirname(kurulumExe || hedef),
+    simge: masaustuSimgeYolu(),
+    logla: true,
+    ekstra: masaustuEk,
+  });
   return [
     "$ErrorActionPreference = 'Continue'",
     `$hedef = ${psTekTirnak(hedef)}`,
@@ -4148,7 +4202,7 @@ function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
     "    Yaz ('pencere ' + $_.Exception.Message)",
     "  }",
     "}",
-    "function Ac() {",
+    "function Ac([string]$dosya) {",
     "  PencereKapat",
     "  $beklenen = (Get-Date).AddSeconds(12)",
     "  do {",
@@ -4156,18 +4210,36 @@ function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
     "    Start-Sleep -Milliseconds 300",
     "  } while ((Get-Date) -lt $beklenen)",
     "  Start-Sleep -Milliseconds 400",
-    "  $klasor = [IO.Path]::GetDirectoryName($hedef)",
+    "  if (-not $dosya) { $dosya = $hedef }",
+    "  if (-not (Test-Path -LiteralPath $dosya)) { $dosya = $hedef }",
+    "  $klasorAc = [IO.Path]::GetDirectoryName($dosya)",
     "  try {",
-    "    if (Test-Path -LiteralPath $hedef) {",
-    "      # baslat.vbs exe'yi pencere tarzi 0 ile acar. Gizli guncelleme surecinden",
-    "      # cagrilinca pencere hic gorunmez. Dosyanin kendisi normal pencereyle acilir.",
-    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor",
-    "      Yaz ('acildi exe ' + $hedef)",
+    "    if (Test-Path -LiteralPath $dosya) {",
+    "      # Gizli guncelleme surecinden bile normal pencereyle acilir.",
+    "      # Indirilen dosyaya cift tiklamak gerekmez.",
+    "      Start-Process -FilePath $dosya -WorkingDirectory $klasorAc",
+    "      Yaz ('acildi exe ' + $dosya)",
     "      return",
     "    }",
     "    Yaz 'acilamadi'",
     "  } catch {",
     "    Yaz ('acilamadi ' + $_.Exception.Message)",
+    "  }",
+    "}",
+    `$vbs = ${psTekTirnak(vbsYol || join(dirname(hedef), "baslat.vbs"))}`,
+    `$kurulumExe = ${psTekTirnak(kurulumExe || hedef)}`,
+    "function MasaustuYaz() {",
+    "  try {",
+    "$vbsGovde = @'",
+    vbsGovde,
+    "'@",
+    "    $vbsKlasor = [IO.Path]::GetDirectoryName($vbs)",
+    "    if (-not (Test-Path -LiteralPath $vbsKlasor)) { New-Item -ItemType Directory -Path $vbsKlasor -Force | Out-Null }",
+    "    Set-Content -LiteralPath $vbs -Value $vbsGovde -Encoding ASCII",
+    "    Yaz ('vbs ' + $vbs)",
+    ...kisayol,
+    "  } catch {",
+    "    Yaz ('masaustu hata ' + $_.Exception.Message)",
     "  }",
     "}",
     "Unblock-File -LiteralPath $yeni -ErrorAction SilentlyContinue",
@@ -4176,13 +4248,25 @@ function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
     "  if ((Test-Path -LiteralPath $eski) -and -not (Test-Path -LiteralPath $hedef)) {",
     "    Rename-Item -LiteralPath $eski -NewName ([IO.Path]::GetFileName($hedef)) -Force -ErrorAction SilentlyContinue",
     "  }",
-    "  Ac",
+    "  MasaustuYaz",
+    "  Ac $yeni",
     "  exit 1",
     "}",
     "Yaz 'kopyalandi'",
     "Unblock-File -LiteralPath $hedef -ErrorAction SilentlyContinue",
+    "if ($kurulumExe -and ($kurulumExe -ne $hedef)) {",
+    "  try {",
+    "    $kurulumKlasor = [IO.Path]::GetDirectoryName($kurulumExe)",
+    "    if (-not (Test-Path -LiteralPath $kurulumKlasor)) { New-Item -ItemType Directory -Path $kurulumKlasor -Force | Out-Null }",
+    "    Copy-Item -LiteralPath $hedef -Destination $kurulumExe -Force -ErrorAction Stop",
+    "    Yaz ('kurulum ' + $kurulumExe)",
+    "  } catch {",
+    "    Yaz ('kurulum kopya ' + $_.Exception.Message)",
+    "  }",
+    "}",
     "Remove-Item -LiteralPath $eski -Force -ErrorAction SilentlyContinue",
-    "Ac",
+    "MasaustuYaz",
+    "Ac $hedef",
     "Yaz 'bitti'",
   ].join("\r\n");
 }
@@ -4209,28 +4293,51 @@ function guncellemeUygulayiciyiBaslat(ps1) {
 
 async function guncellemeBetikDene() {
   const yol = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\VegaRaporlama.exe";
-  const yeni = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\guncelleme\\VegaRaporlama-1.2.14.exe";
+  const yeni = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\guncelleme\\VegaRaporlama-1.2.29.exe";
+  const masa = "C:\\Users\\AYTAÇOĞLU\\OneDrive\\Desktop";
   const betik = guncellemePsBetik({
     hedef: yol,
     yeniExe: yeni,
     log: join(dirname(yol), "guncelleme-log.txt"),
     pid: 4242,
     port: 3850,
+    kurulumExe: yol,
+    vbsYol: join(dirname(yol), "baslat.vbs"),
+    masaustuEk: [masa],
   });
   const secenek = guncellemeUygulayiciSecenek();
   const sorun = [];
   if (!betik.includes("AYTAÇOĞLU")) sorun.push("Türkçe yol betikte yok");
-  if (!betik.includes("function Ac()")) sorun.push("Ac yok");
+  if (!betik.includes("function Ac([string]$dosya)")) sorun.push("Ac yok");
   if (betik.includes("//B")) sorun.push("gizli vbs açılışı duruyor");
-  if (!betik.includes("Start-Process -FilePath $hedef -WorkingDirectory $klasor")) sorun.push("exe kendisi açılmıyor");
-  if (!betik.includes("Yaz ('acildi exe ' + $hedef)")) sorun.push("exe açılışı yok");
+  if (!betik.includes("Start-Process -FilePath $dosya -WorkingDirectory $klasorAc")) sorun.push("exe kendisi açılmıyor");
+  if (!betik.includes("Yaz ('acildi exe ' + $dosya)")) sorun.push("exe açılışı yok");
+  if (!betik.includes("Ac $yeni")) sorun.push("kopya olmazsa indirilen açılmıyor");
+  if (!betik.includes("Ac $hedef")) sorun.push("kurulan exe açılmıyor");
+  if (!betik.includes("GetFolderPath('Desktop')")) sorun.push("masaüstü klasörü yok");
+  if (!betik.includes("Masaüstü")) sorun.push("Masaüstü yolu yok");
+  if (!betik.includes("OneDrive")) sorun.push("OneDrive masaüstü yok");
+  if (!betik.includes(masa)) sorun.push("Türkçe masaüstü yolu yok");
+  if (!betik.includes("$s.WindowStyle = 1")) sorun.push("kısayol gizli");
+  if (!betik.includes("Vega Raporlama.vbs")) sorun.push("masaüstü başlatıcısı yok");
+  if (betik.includes("WindowStyle = 7")) sorun.push("kısayol küçültülmüş");
+  if (!betik.includes('sh.Run """" & exe & """", 1, False')) sorun.push("başlatıcı pencereyi gizliyor");
+  if (kuruluBaslatVbsIcerik().includes(", 0, False")) sorun.push("kurulu başlatıcı gizli");
+  const pencere = pencereBaslatKomutu(
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "http://127.0.0.1:3850",
+    "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\pencere",
+  );
+  if (!pencere.startsWith('start "" ')) sorun.push("pencere start ile açılmıyor");
+  if (!pencere.includes("--app=http://127.0.0.1:3850")) sorun.push("pencere adresi yok");
+  if (!pencere.includes("AYTAÇOĞLU")) sorun.push("pencere yolu yok");
   if (!betik.includes("function PortBos()")) sorun.push("port bekleme yok");
   if (!betik.includes("$port = 3850")) sorun.push("port numarası yok");
   if (!betik.includes("--app=http://127.0.0.1:")) sorun.push("pencere kapatma yok");
   if (!betik.includes("Vega Raporlama\\pencere")) sorun.push("pencere profili yok");
-  if (!betik.includes("VegaRaporlama-1.2.14.exe")) sorun.push("indirilen dosya yok");
+  if (!betik.includes("VegaRaporlama-1.2.29.exe")) sorun.push("indirilen dosya yok");
   if (betik.includes("guncelle-baslat.vbs")) sorun.push("eski vbs başlatıcı duruyor");
-  if (!betik.includes("\r\nAc\r\nYaz 'bitti'")) sorun.push("kopyadan sonra açılmıyor");
+  if (!betik.includes("\r\nAc $hedef\r\nYaz 'bitti'")) sorun.push("kopyadan sonra açılmıyor");
   if (betik.includes("Remove-Item -LiteralPath $yeni")) sorun.push("indirilen paket siliniyor");
   if (!guncellemePaketiTamMi(90 * 1024 * 1024, 90 * 1024 * 1024)) sorun.push("tam paket reddedildi");
   if (guncellemePaketiTamMi(10 * 1024 * 1024, 90 * 1024 * 1024)) sorun.push("yarım paket tam sayıldı");
@@ -4299,12 +4406,14 @@ function exeGuncellemesiniUygula(yeniExe) {
   const kok = join(process.env.LOCALAPPDATA || tmpdir(), "Vega Raporlama");
   const ps1 = join(kok, "guncelle.ps1");
   const log = join(kok, "guncelleme-log.txt");
+  const kurulumExe = join(kok, "VegaRaporlama.exe");
+  const vbsYol = join(kok, "baslat.vbs");
   mkdirSync(kok, { recursive: true });
   // wscript .vbs dosyasını sistem ANSI koduyla okur. Kullanıcı adındaki Ç, Ğ, Ş, İ
   // yolu bozar; betik hiç çalışmaz. İndirme bitince süreç kapanır, program açılmaz.
   // Betik UTF-8 BOM ile yazılır ve PowerShell'e yol Unicode argüman olarak verilir.
   // detached: raporlama süreci kapanınca güncelleme betiği birlikte ölmesin.
-  const govde = guncellemePsBetik({ hedef, yeniExe, log, pid: process.pid, port: PORT });
+  const govde = guncellemePsBetik({ hedef, yeniExe, log, pid: process.pid, port: PORT, kurulumExe, vbsYol });
   writeFileSync(ps1, "\uFEFF" + govde, "utf8");
   guncellemeLogYaz("uygulama betigi yazildi: " + hedef);
   guncellemeUygulayiciyiBaslat(ps1);
@@ -4472,17 +4581,27 @@ function pencereArguman(adres, profil) {
   return arguman;
 }
 
+function pencereBaslatKomutu(tarayici, adres, profil) {
+  const parca = [tarayici, ...pencereArguman(adres, profil)].map((oge) => {
+    const metin = String(oge);
+    if (!/[\s"&]/.test(metin)) return metin;
+    return '"' + metin.replace(/"/g, '""') + '"';
+  });
+  // start, gizli ata sürecinden bile pencereyi normal açar.
+  return 'start "" ' + parca.join(" ");
+}
+
 function uygulamaPenceresi(adres, izle = true) {
   if (process.env.VEGA_PENCERE === "0") return;
   const tarayici = edgeBul();
   if (!tarayici) {
-    execFile("cmd.exe", ["/c", "start", "", adres], { windowsHide: true });
+    execFile("cmd.exe", ["/c", "start", "", adres], { windowsHide: false });
     return;
   }
   const profil = join(process.env.LOCALAPPDATA || tmpdir(), "Vega Raporlama", "pencere");
   mkdirSync(profil, { recursive: true });
-  // windowsHide:false — aksi halde bazı sistemlerde Chrome uygulama penceresi hiç görünmüyor.
-  const child = spawn(tarayici, pencereArguman(adres, profil), {
+  // cmd start, süreç gizli başlasa da uygulama penceresini gösterir.
+  const child = spawn("cmd.exe", ["/d", "/c", pencereBaslatKomutu(tarayici, adres, profil)], {
     detached: true,
     windowsHide: false,
     stdio: "ignore",
