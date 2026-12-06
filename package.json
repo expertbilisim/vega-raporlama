@@ -1,13 +1,16 @@
 {
   "name": "vega-raporlama",
-  "version": "1.2.13",
+  "version": "1.2.32",
   "private": true,
   "scripts": {
     "start": "node server.js",
+    "yedek": "node yedekleme/app.js",
+    "yedek-setup": "node scripts/build-yedek.js",
     "sea": "node scripts/build-sea.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "7zip-bin": "^5.2.0",
     "pino": "^10.4.0",
     "qrcode": "^1.5.4"
   }

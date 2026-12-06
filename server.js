@@ -2,7 +2,7 @@ const { execFile, execFileSync, spawn } = require("node:child_process");
 const { createHash, randomBytes } = require("node:crypto");
 const { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, unlinkSync, rmSync } = require("node:fs");
 const { createServer } = require("node:http");
-const { networkInterfaces, tmpdir } = require("node:os");
+const { hostname, networkInterfaces, tmpdir, userInfo } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { Readable } = require("node:stream");
@@ -11,13 +11,16 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.13";
+const UYGULAMA_SURUM = "1.2.32";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
   surum: UYGULAMA_SURUM,
   yeniSurum: "",
   mesaj: "",
+  alinan: 0,
+  toplam: 0,
+  yuzde: 0,
   zaman: null,
 };
 
@@ -156,8 +159,19 @@ function ilkVarolan(adaylar) {
   return adaylar.find((yol) => yol && existsSync(yol)) || "";
 }
 
-function udlBul() {
-  if (process.env.VEGA_UDL) return process.env.VEGA_UDL;
+function udlKayitDosyasi() {
+  return join(kurulumKok(), "udl-yol.txt");
+}
+
+function udlKayitliYol() {
+  try {
+    const yol = readFileSync(udlKayitDosyasi(), "utf8").replace(/^\uFEFF/, "").trim();
+    if (yol && existsSync(yol)) return yol;
+  } catch { /* kayıt yok */ }
+  return "";
+}
+
+function udlStandartBul() {
   const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
   const pf = process.env.ProgramFiles || "C:\\Program Files";
   const ad = join("Common Files", "System", "Ole DB", "Data Links", "vegacon.udl");
@@ -165,7 +179,12 @@ function udlBul() {
     join(dirname(process.execPath), "vegacon.udl"),
     join(pf86, ad),
     join(pf, ad),
-  ]) || join(pf86, ad);
+  ]) || "";
+}
+
+function udlBul() {
+  if (process.env.VEGA_UDL && existsSync(process.env.VEGA_UDL)) return process.env.VEGA_UDL;
+  return udlStandartBul() || udlKayitliYol();
 }
 
 function sqlcmdBul() {
@@ -193,7 +212,7 @@ function sqlcmdBul() {
   return "";
 }
 
-const UDL = udlBul();
+let UDL = udlBul();
 const SQLCMD = sqlcmdBul();
 
 const CP857 = [
@@ -207,31 +226,129 @@ const CP857 = [
   0x00ad, 0x00b1, 0xf8bd, 0x00be, 0x00b6, 0x00a7, 0x00f7, 0x00b8, 0x00b0, 0x00a8, 0x00b7, 0x00b9, 0x00b3, 0x00b2, 0x25a0, 0x00a0,
 ];
 
-function readUdl() {
-  try {
-    const buffer = readFileSync(UDL);
-    let text = buffer.toString("utf8");
-    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) text = buffer.toString("utf16le");
-    const line = text.split(/\r?\n/).find((item) => /provider\s*=/i.test(item)) || "";
-    const take = (name) => {
-      const match = line.match(new RegExp(`${name}\\s*=\\s*([^;]*)`, "i"));
-      return match ? match[1].trim() : "";
-    };
-    const integrated = /integrated security\s*=\s*(sspi|true|yes)/i.test(line);
-    const user = take("user id");
-    return {
-      server: take("data source") || "(local)",
-      database: take("initial catalog") || "VEGADB",
-      user,
-      password: take("password"),
-      integrated: integrated || !user,
-    };
-  } catch {
-    return { server: "(local)", database: "VEGADB", user: "", password: "", integrated: true };
-  }
+function udlCoz(yol) {
+  if (!yol || !existsSync(yol)) return null;
+  const buffer = readFileSync(yol);
+  let text = buffer.toString("utf8");
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) text = buffer.toString("utf16le");
+  const line = text.split(/\r?\n/).find((item) => /provider\s*=/i.test(item)) || "";
+  if (!line) return null;
+  const take = (name) => {
+    const match = line.match(new RegExp(`${name}\\s*=\\s*([^;]*)`, "i"));
+    return match ? match[1].trim() : "";
+  };
+  const integrated = /integrated security\s*=\s*(sspi|true|yes)/i.test(line);
+  const user = take("user id");
+  return {
+    server: take("data source") || "(local)",
+    database: take("initial catalog") || "VEGADB",
+    user,
+    password: take("password"),
+    integrated: integrated || !user,
+  };
+}
+
+function readUdl(yol = UDL) {
+  return udlCoz(yol) || { server: "(local)", database: "VEGADB", user: "", password: "", integrated: true };
 }
 
 const link = readUdl();
+
+function baglantiUygula(yol) {
+  UDL = yol && existsSync(yol) ? yol : "";
+  const okunan = readUdl(UDL);
+  link.server = okunan.server;
+  link.database = okunan.database;
+  link.user = okunan.user;
+  link.password = okunan.password;
+  link.integrated = okunan.integrated;
+  try { semaOnbellek.clear(); } catch { /* şema önbelleği henüz yok */ }
+  try { girisOnbilgiOnbellek.clear(); } catch { /* giriş önbelleği henüz yok */ }
+}
+
+function baglantiOzet() {
+  return {
+    udlVar: Boolean(UDL && existsSync(UDL)),
+    udl: UDL || "",
+    server: link.server,
+    database: link.database,
+  };
+}
+
+function yerelIstek(req) {
+  const ip = String(req.socket?.remoteAddress || "");
+  return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+}
+
+function sifreGizle(metin, sifreler) {
+  let yazi = String(metin || "");
+  for (const sifre of sifreler || []) {
+    if (sifre && String(sifre).length > 1) yazi = yazi.split(String(sifre)).join("");
+  }
+  return yazi.replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+async function udlDosyaSec() {
+  const sonuc = join(tmpdir(), `vega-udl-${randomBytes(6).toString("hex")}.txt`);
+  const ps1 = join(tmpdir(), `vega-udl-${randomBytes(6).toString("hex")}.ps1`);
+  const govde = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "[System.Windows.Forms.Application]::EnableVisualStyles()",
+    "$d = New-Object System.Windows.Forms.OpenFileDialog",
+    "$d.Title = 'vegacon.udl'",
+    "$d.Filter = 'Bağlantı dosyası (*.udl)|*.udl'",
+    "$d.Multiselect = $false",
+    "$ust = New-Object System.Windows.Forms.Form",
+    "$ust.TopMost = $true",
+    "$ust.ShowInTaskbar = $false",
+    "$ust.Opacity = 0",
+    "$ust.Show()",
+    "$cevap = $d.ShowDialog($ust)",
+    "$ust.Close()",
+    "if ($cevap -eq [System.Windows.Forms.DialogResult]::OK) {",
+    `  [IO.File]::WriteAllText(${psTekTirnak(sonuc)}, $d.FileName, (New-Object System.Text.UTF8Encoding $false))`,
+    "}",
+  ].join("\r\n");
+  writeFileSync(ps1, Buffer.from(`\uFEFF${govde}`, "utf16le"));
+  try {
+    await execFileAsync("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", ps1], {
+      windowsHide: false,
+      timeout: 180000,
+    });
+  } catch (error) {
+    if (!existsSync(sonuc)) throw new Error("Dosya seçilemedi.");
+  } finally {
+    try { unlinkSync(ps1); } catch { /* geçici dosya */ }
+  }
+  if (!existsSync(sonuc)) return "";
+  try {
+    return readFileSync(sonuc, "utf8").replace(/^\uFEFF/, "").trim();
+  } finally {
+    try { unlinkSync(sonuc); } catch { /* geçici dosya */ }
+  }
+}
+
+async function udlSinama(yol) {
+  const hedef = String(yol || "").trim();
+  if (!hedef || !existsSync(hedef) || !/\.udl$/i.test(hedef)) {
+    return { ok: false, mesaj: "vegacon.udl dosyası seçin.", ...baglantiOzet() };
+  }
+  const okunan = udlCoz(hedef);
+  if (!okunan) return { ok: false, mesaj: "Bağlantı dosyası okunamadı.", ...baglantiOzet() };
+  const onceki = UDL;
+  baglantiUygula(hedef);
+  try {
+    await queryLines("SET NOCOUNT ON; SELECT 1 AS ok");
+    mkdirSync(dirname(udlKayitDosyasi()), { recursive: true });
+    writeFileSync(udlKayitDosyasi(), hedef, "utf8");
+    return { ok: true, mesaj: "Bağlantı kuruldu.", ...baglantiOzet() };
+  } catch (error) {
+    const mesaj = sifreGizle(error.message || "Bağlantı kurulamadı.", [okunan.password, link.password]);
+    baglantiUygula(onceki);
+    return { ok: false, mesaj: mesaj || "Bağlantı kurulamadı.", ...baglantiOzet() };
+  }
+}
 
 function decodeSql(value) {
   const buffer = Buffer.isBuffer(value) ? value : Buffer.from(String(value ?? ""), "latin1");
@@ -638,6 +755,302 @@ function sqlOndalik(value) {
   return (Math.round(n * 10000) / 10000).toFixed(4);
 }
 
+const BILANCO_GRUP = {
+  "1": { taraf: "aktif", ad: "Dönen varlıklar" },
+  "2": { taraf: "aktif", ad: "Duran varlıklar" },
+  "3": { taraf: "pasif", ad: "Kısa vadeli yabancı kaynaklar" },
+  "4": { taraf: "pasif", ad: "Uzun vadeli yabancı kaynaklar" },
+  "5": { taraf: "pasif", ad: "Özkaynaklar" },
+};
+
+const BILANCO_AD = {
+  "100": "Kasa",
+  "101": "Alınan çekler",
+  "102": "Bankalar",
+  "103": "Verilen çekler ve ödeme emirleri (-)",
+  "108": "Diğer hazır değerler",
+  "120": "Alıcılar",
+  "121": "Alacak senetleri",
+  "126": "Verilen depozito ve teminatlar",
+  "131": "Ortaklardan alacaklar",
+  "136": "Diğer çeşitli alacaklar",
+  "150": "İlk madde ve malzeme",
+  "151": "Yarı mamuller",
+  "152": "Mamuller",
+  "153": "Ticari mallar",
+  "157": "Diğer stoklar",
+  "159": "Verilen sipariş avansları",
+  "180": "Gelecek aylara ait giderler",
+  "190": "Devreden KDV",
+  "191": "İndirilecek KDV",
+  "193": "Peşin ödenen vergiler ve fonlar",
+  "220": "Alıcılar",
+  "252": "Binalar",
+  "253": "Tesis, makine ve cihazlar",
+  "254": "Taşıtlar",
+  "255": "Demirbaşlar",
+  "257": "Birikmiş amortismanlar (-)",
+  "258": "Yapılmakta olan yatırımlar",
+  "260": "Haklar",
+  "300": "Banka kredileri",
+  "320": "Satıcılar",
+  "321": "Borç senetleri",
+  "335": "Personele borçlar",
+  "336": "Diğer çeşitli borçlar",
+  "340": "Alınan sipariş avansları",
+  "360": "Ödenecek vergi ve fonlar",
+  "361": "Ödenecek sosyal güvenlik kesintileri",
+  "391": "Hesaplanan KDV",
+  "400": "Banka kredileri",
+  "420": "Satıcılar",
+  "472": "Kıdem tazminatı karşılığı",
+  "500": "Sermaye",
+  "501": "Ödenmemiş sermaye (-)",
+  "540": "Yasal yedekler",
+  "570": "Geçmiş yıllar kârları",
+  "580": "Geçmiş yıllar zararları (-)",
+  "590": "Dönem net kârı",
+  "591": "Dönem net zararı",
+};
+
+function bilancoYuvarla(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function bilancoBlok(hesaplar) {
+  const kova = new Map();
+  let kar = 0;
+  for (const hesap of hesaplar || []) {
+    const kod = String(hesap.kod || "").replace(/\s/g, "");
+    const sinif = kod.slice(0, 1);
+    const anahtar = kod.slice(0, 3);
+    if (!/^\d{3}$/.test(anahtar)) continue;
+    const borc = Number(hesap.borc) || 0;
+    const alacak = Number(hesap.alacak) || 0;
+    if (sinif === "6" || sinif === "7") {
+      kar += alacak - borc;
+      continue;
+    }
+    const grup = BILANCO_GRUP[sinif];
+    if (!grup) continue;
+    const tutar = grup.taraf === "aktif" ? borc - alacak : alacak - borc;
+    const once = kova.get(anahtar) || {
+      kod: anahtar,
+      ad: hesap.ad || BILANCO_AD[anahtar] || ("Hesap " + anahtar),
+      tutar: 0,
+      taraf: grup.taraf,
+      grup: grup.ad,
+    };
+    if (hesap.ad) once.ad = hesap.ad;
+    once.tutar += tutar;
+    kova.set(anahtar, once);
+  }
+  if (Math.abs(kar) > 0.004) {
+    const kod = kar >= 0 ? "590" : "591";
+    kova.set(kod, {
+      kod,
+      ad: BILANCO_AD[kod],
+      tutar: kar,
+      taraf: "pasif",
+      grup: "Özkaynaklar",
+    });
+  }
+  const taraflar = { aktif: [], pasif: [] };
+  const siraliGrup = [
+    ["aktif", "Dönen varlıklar"],
+    ["aktif", "Duran varlıklar"],
+    ["pasif", "Kısa vadeli yabancı kaynaklar"],
+    ["pasif", "Uzun vadeli yabancı kaynaklar"],
+    ["pasif", "Özkaynaklar"],
+  ];
+  for (const [taraf, grupAd] of siraliGrup) {
+    const satirlar = [...kova.values()]
+      .filter((row) => row.taraf === taraf && row.grup === grupAd && Math.abs(row.tutar) > 0.004)
+      .sort((a, b) => a.kod.localeCompare(b.kod));
+    if (!satirlar.length) continue;
+    const ara = bilancoYuvarla(satirlar.reduce((sum, row) => sum + row.tutar, 0));
+    taraflar[taraf].push({ tur: "grup", ad: grupAd, tutar: ara });
+    for (const row of satirlar) {
+      taraflar[taraf].push({ tur: "kalem", ad: row.kod + " " + row.ad, tutar: bilancoYuvarla(row.tutar) });
+    }
+  }
+  const toplam = (liste) => bilancoYuvarla(liste.filter((row) => row.tur === "kalem").reduce((sum, row) => sum + row.tutar, 0));
+  return {
+    aktif: taraflar.aktif,
+    pasif: taraflar.pasif,
+    aktifToplam: toplam(taraflar.aktif),
+    pasifToplam: toplam(taraflar.pasif),
+  };
+}
+
+function bilancoDengele(blok) {
+  const fark = bilancoYuvarla(blok.aktifToplam - blok.pasifToplam);
+  if (Math.abs(fark) <= 0.004) return blok;
+  const pasif = blok.pasif.slice();
+  pasif.push({ tur: "grup", ad: "Özkaynaklar", tutar: fark });
+  pasif.push({ tur: "kalem", ad: "Net varlık", tutar: fark });
+  return { ...blok, pasif, pasifToplam: bilancoYuvarla(blok.pasifToplam + fark) };
+}
+
+async function bilancoMuhasebeHesaplar(firma, donem, bitIfade) {
+  const firmaOnek = `F${pad(firma)}`;
+  const donemOnek = `F${pad(firma)}D${pad(donem)}`;
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N't', TABLE_NAME
+FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_NAME LIKE N'${firmaOnek}%'
+  AND (TABLE_NAME LIKE N'%MUH%' OR TABLE_NAME LIKE N'%HESAPPLAN%' OR TABLE_NAME LIKE N'%YEVMIYE%');
+`);
+  const adlar = lines.map((line) => (line.split("|")[1] || "").trim()).filter(Boolean);
+  const ust = (ad) => ad.toUpperCase();
+  const donemAdlar = adlar.filter((ad) => ust(ad).startsWith(ust(donemOnek)));
+  const planAday = adlar.filter((ad) => ust(ad).startsWith(ust(firmaOnek)) && !ust(ad).startsWith(ust(firmaOnek + "D")));
+  const sirali = ["MUHHAREKET", "MUHAREKET", "MUHFISDETAY", "YEVMIYEDETAY", "MUHFISLERI"];
+  const hareketAd = donemAdlar.find((ad) => sirali.some((parca) => ust(ad).includes(parca)) && !ust(ad).includes("BASLIK"))
+    || donemAdlar.find((ad) => /MUH|YEVMIYE/.test(ust(ad)) && !/BASLIK|PLAN|OZET/.test(ust(ad)));
+  if (!hareketAd) return null;
+  const kolon = await kolonKumesi(hareketAd);
+  const borc = kolon.has("TLBORC") ? "h.TLBORC" : kolon.has("BORC") ? "h.BORC" : "";
+  const alacak = kolon.has("TLALACAK") ? "h.TLALACAK" : kolon.has("ALACAK") ? "h.ALACAK" : "";
+  if (!borc || !alacak) return null;
+  const kodAlan = ["HESAPKODU", "HESAPKOD", "MUHKOD", "KOD"].find((ad) => kolon.has(ad));
+  const noAlan = ["HESAPNO", "HESAPIND", "MUHHESAPNO"].find((ad) => kolon.has(ad));
+  let kodIfade = kodAlan ? `RTRIM(ISNULL(CAST(h.${kodAlan} AS nvarchar(40)), N''))` : "";
+  let adIfade = "N''";
+  let from = `${hareketAd} h`;
+  const planAd = planAday.find((ad) => /HESAPPLAN|MUHHESAP/.test(ust(ad)));
+  if (planAd) {
+    const planKolon = await kolonKumesi(planAd);
+    const planKod = ["HESAPKODU", "HESAPKOD", "MUHKOD", "KOD"].find((ad) => planKolon.has(ad));
+    const planAdi = ["HESAPADI", "HESAPAD", "ADI", "AD"].find((ad) => planKolon.has(ad));
+    if (!kodIfade && noAlan && planKolon.has("IND") && planKod) {
+      kodIfade = `RTRIM(ISNULL(CAST(p.${planKod} AS nvarchar(40)), N''))`;
+      from += ` LEFT JOIN ${planAd} p ON p.IND = h.${noAlan}`;
+      if (planAdi) adIfade = `RTRIM(ISNULL(CAST(p.${planAdi} AS nvarchar(120)), N''))`;
+    } else if (kodIfade && planKod && planAdi) {
+      from += ` LEFT JOIN ${planAd} p ON RTRIM(ISNULL(CAST(p.${planKod} AS nvarchar(40)), N'')) = ${kodIfade}`;
+      adIfade = `RTRIM(ISNULL(CAST(p.${planAdi} AS nvarchar(120)), N''))`;
+    }
+  }
+  if (!kodIfade) return null;
+  const sade = `REPLACE(REPLACE(REPLACE(${kodIfade}, N' ', N''), N'.', N''), N'-', N'')`;
+  const tarih = bitIfade && kolon.has("TARIH") ? `WHERE h.TARIH < DATEADD(day, 1, ${bitIfade})` : "";
+  const adTemiz = `REPLACE(REPLACE(REPLACE(MAX(CASE WHEN LEN(${sade}) <= 3 THEN ${adIfade} ELSE N'' END), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
+  const sonuc = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  N'b',
+  LEFT(${sade}, 3),
+  ${adTemiz},
+  CAST(SUM(ISNULL(${borc}, 0)) AS decimal(18, 2)),
+  CAST(SUM(ISNULL(${alacak}, 0)) AS decimal(18, 2))
+FROM ${from}
+${tarih}
+GROUP BY LEFT(${sade}, 3);
+`);
+  return sonuc.map((line) => {
+    const [, kod, ad, borcTutar, alacakTutar] = line.split("|").map((part) => part.trim());
+    return { kod, ad: ad || "", borc: Number(borcTutar) || 0, alacak: Number(alacakTutar) || 0 };
+  }).filter((hesap) => hesap.kod);
+}
+
+async function bilancoSayiOku(sql) {
+  const lines = await queryLines(sql);
+  return Number(((lines[0] || "").split("|")[1] || "").trim()) || 0;
+}
+
+async function bilancoIsletmeHesaplar(firma, donem, bitIfade) {
+  const hesaplar = [];
+  const tarihH = bitIfade ? `AND h.TARIH < DATEADD(day, 1, ${bitIfade})` : "";
+  const cariH = await nesneVar(donemTablo(firma, donem, "TBLCARIHAREKETLERI"));
+  if (cariH) {
+    const kolon = await kolonKumesi(cariH);
+    const borc = kolon.has("TLBORC") ? "h.TLBORC" : kolon.has("BORC") ? "h.BORC" : "";
+    const alacak = kolon.has("TLALACAK") ? "h.TLALACAK" : kolon.has("ALACAK") ? "h.ALACAK" : "";
+    if (borc && alacak && kolon.has("FIRMANO")) {
+      try {
+        const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N'c',
+  CAST(SUM(CASE WHEN bakiye > 0.004 THEN bakiye ELSE 0 END) AS decimal(18, 2)),
+  CAST(SUM(CASE WHEN bakiye < -0.004 THEN -bakiye ELSE 0 END) AS decimal(18, 2))
+FROM (
+  SELECT h.FIRMANO, SUM(ISNULL(${borc}, 0)) - SUM(ISNULL(${alacak}, 0)) AS bakiye
+  FROM ${cariH} h
+  WHERE 1 = 1 ${tarihH}
+  GROUP BY h.FIRMANO
+) x;
+`);
+        const parca = (lines[0] || "").split("|").map((part) => part.trim());
+        hesaplar.push({ kod: "120", borc: Number(parca[1]) || 0, alacak: 0 });
+        hesaplar.push({ kod: "320", borc: 0, alacak: Number(parca[2]) || 0 });
+      } catch { /* cari bakiyesi yok */ }
+    }
+  }
+  const stokH = await nesneVar(donemTablo(firma, donem, "TBLSTOKHAREKETLERI"));
+  const stok = await nesneVar(firmaTablo(firma, "TBLSTOKLAR"));
+  if (stokH && stok) {
+    try {
+      const tutar = await bilancoSayiOku(`
+SET NOCOUNT ON;
+SELECT N's', CAST(SUM(CASE WHEN ISNULL(e.miktar, 0) > 0.004 THEN ISNULL(e.miktar, 0) * ISNULL(s.MALIYET, 0) ELSE 0 END) AS decimal(18, 2))
+FROM ${stok} s
+LEFT JOIN (
+  SELECT h.STOKNO, SUM(ISNULL(h.GIREN, 0) - ISNULL(h.CIKAN, 0)) AS miktar
+  FROM ${stokH} h
+  WHERE 1 = 1 ${tarihH}
+  GROUP BY h.STOKNO
+) e ON e.STOKNO = s.IND
+WHERE ISNULL(s.DELETED, 0) = 0;
+`);
+      hesaplar.push({ kod: "153", borc: tutar, alacak: 0 });
+    } catch { /* stok değeri yok */ }
+  }
+  const kasaAd = await nesneVar(donemTablo(firma, donem, "TBLKASA"));
+  if (kasaAd) {
+    const kolon = await kolonKumesi(kasaAd);
+    const gelir = kolon.has("GELIR") ? "GELIR" : kolon.has("TLGELIR") ? "TLGELIR" : "";
+    const gider = kolon.has("GIDER") ? "GIDER" : kolon.has("TLGIDER") ? "TLGIDER" : "";
+    if (gelir && gider) {
+      const kosul = [];
+      if (bitIfade && kolon.has("TARIH")) kosul.push(`TARIH < DATEADD(day, 1, ${bitIfade})`);
+      if (kolon.has("ISLEMTIPI")) kosul.push("ISNULL(ISLEMTIPI, 0) = 1");
+      try {
+        const tutar = await bilancoSayiOku(`
+SET NOCOUNT ON;
+SELECT N'k', CAST(SUM(ISNULL(${gelir}, 0)) - SUM(ISNULL(${gider}, 0)) AS decimal(18, 2))
+FROM ${kasaAd}
+${kosul.length ? "WHERE " + kosul.join(" AND ") : ""};
+`);
+        hesaplar.push({ kod: "100", borc: tutar, alacak: 0 });
+      } catch { /* kasa bakiyesi yok */ }
+    }
+  }
+  const bankaAd = await nesneVar([
+    donemTablo(firma, donem, "TBLBANKAHAREKETLERI"),
+    donemTablo(firma, donem, "TBLBANKAHAREKET"),
+  ]);
+  if (bankaAd) {
+    const kolon = await kolonKumesi(bankaAd);
+    const borc = kolon.has("TLBORC") ? "TLBORC" : kolon.has("BORC") ? "BORC" : kolon.has("GELIR") ? "GELIR" : kolon.has("TLGELIR") ? "TLGELIR" : "";
+    const alacak = kolon.has("TLALACAK") ? "TLALACAK" : kolon.has("ALACAK") ? "ALACAK" : kolon.has("GIDER") ? "GIDER" : kolon.has("TLGIDER") ? "TLGIDER" : "";
+    if (borc && alacak) {
+      const tarih = bitIfade && kolon.has("TARIH") ? `WHERE TARIH < DATEADD(day, 1, ${bitIfade})` : "";
+      try {
+        const tutar = await bilancoSayiOku(`
+SET NOCOUNT ON;
+SELECT N'n', CAST(SUM(ISNULL(${borc}, 0)) - SUM(ISNULL(${alacak}, 0)) AS decimal(18, 2))
+FROM ${bankaAd}
+${tarih};
+`);
+        hesaplar.push({ kod: "102", borc: tutar, alacak: 0 });
+      } catch { /* banka bakiyesi yok */ }
+    }
+  }
+  return hesaplar;
+}
+
 function portNo(value) {
   const n = Number(String(value ?? "").replace(/[^\d]/g, ""));
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -676,6 +1089,101 @@ WHERE TABLE_NAME LIKE N'${onek}%TBLCARIHAREKETLERI';
 
 function donemTablo(firma, donem, ad) {
   return `F${pad(firma)}D${pad(donem)}${ad}`;
+}
+
+const CARI_ALT_BELGE = [
+  ["TBLALFATBASLIK", [20, 22]],
+  ["TBLSATFATBASLIK", [21, 23]],
+  ["TBLALIRSBASLIK", [26, 28]],
+  ["TBLSATIRSBASLIK", [27, 29]],
+  ["TBLPSATFATBASLIK", [85, 87]],
+  ["TBLPALFATBASLIK", [86, 88]],
+  ["TBLCARCIKBASLIK", [11, 12]],
+  ["TBLCARGIRBASLIK", [13, 14]],
+];
+
+const ALT_HESAP_KOLON = ["ALTHESAP", "ALTHESAPKODU", "ALTHESABI", "ALTHESAPNO", "ALTKART", "ALTKARTKODU", "ALTKARTNO", "CARIALTHESAP", "CARIALTKART"];
+
+async function kolonTipi(tablo, kolonAd) {
+  const ad = String(tablo).replace(/[^\w]/g, "");
+  const alan = String(kolonAd).replace(/[^\w]/g, "");
+  if (!ad || !alan) return "";
+  const anahtar = "t:" + ad.toUpperCase() + "." + alan.toUpperCase();
+  if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N't', DATA_TYPE
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_NAME = N'${ad}' AND COLUMN_NAME = N'${alan}';
+`);
+  const tip = ((lines[0] || "").split("|")[1] || "").trim().toLowerCase();
+  semaOnbellek.set(anahtar, tip);
+  return tip;
+}
+
+function altHesapKolonAdi(kolon) {
+  const hazir = ALT_HESAP_KOLON.find((ad) => kolon.has(ad));
+  if (hazir) return hazir;
+  for (const ad of kolon) {
+    if (ad.includes("ALTHESAP") || ad.includes("ALTKART")) return ad;
+  }
+  return "";
+}
+
+async function altHesapSozluk(firma) {
+  const anahtar = "altsoz:" + firma;
+  if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
+  const onek = `F${pad(firma)}`;
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N't', TABLE_NAME
+FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_NAME LIKE N'${onek}TBL%'
+  AND TABLE_NAME NOT LIKE N'${onek}D%'
+  AND (TABLE_NAME LIKE N'%ALTHESAP%' OR TABLE_NAME LIKE N'%ALTKART%');
+`);
+  let sonuc = null;
+  for (const line of lines) {
+    const tablo = (line.split("|")[1] || "").trim();
+    if (!tablo) continue;
+    const kolon = await kolonKumesi(tablo);
+    if (!kolon.has("IND")) continue;
+    const kod = ["KODU", "KOD", "ALTHESAPKODU", "ALTKARTKODU"].find((ad) => kolon.has(ad));
+    const ad = ["ADI", "AD", "ACIKLAMA", "TANIM", "ALTHESAPADI", "ALTKARTADI"].find((item) => kolon.has(item));
+    if (!kod && !ad) continue;
+    sonuc = { tablo, kod, ad };
+    break;
+  }
+  semaOnbellek.set(anahtar, sonuc);
+  return sonuc;
+}
+
+async function cariAltHesapKaynak(firma, donem) {
+  const parcalar = [];
+  const sozluk = await altHesapSozluk(firma);
+  for (const [ad, izahatlar] of CARI_ALT_BELGE) {
+    const tablo = await nesneVar(donemTablo(firma, donem, ad));
+    if (!tablo) continue;
+    const kolon = await kolonKumesi(tablo);
+    const alan = altHesapKolonAdi(kolon);
+    if (!alan || !kolon.has("IND")) continue;
+    const tip = await kolonTipi(tablo, alan);
+    const sayisal = /int|numeric|decimal|float|real|money/.test(tip);
+    let ifade = `RTRIM(ISNULL(CAST(b.${alan} AS nvarchar(80)), N''))`;
+    if (sayisal && sozluk) {
+      const parca = [];
+      if (sozluk.kod) parca.push(`RTRIM(ISNULL(CAST(a.${sozluk.kod} AS nvarchar(40)), N''))`);
+      if (sozluk.ad) parca.push(`RTRIM(ISNULL(CAST(a.${sozluk.ad} AS nvarchar(80)), N''))`);
+      const etiket = parca.length === 2
+        ? `${parca[0]} + CASE WHEN ${parca[1]} = N'' OR ${parca[1]} = ${parca[0]} THEN N'' ELSE N' · ' + ${parca[1]} END`
+        : parca[0];
+      ifade = `ISNULL((SELECT TOP 1 ${etiket} FROM ${sozluk.tablo} a WHERE a.IND = b.${alan}), N'')`;
+    }
+    for (const izahat of izahatlar) {
+      parcalar.push(`SELECT ${izahat} AS IZ, b.IND, x.ALT FROM ${tablo} b CROSS APPLY (SELECT ${ifade} AS ALT) x WHERE x.ALT <> N'' AND x.ALT <> N'0'`);
+    }
+  }
+  return parcalar;
 }
 
 const MODEL_AD = { arctos: "ArcTos", vegawina5: "VegaWin A5" };
@@ -806,8 +1314,9 @@ WHERE TABLE_NAME LIKE N'F[0-9][0-9][0-9][0-9]%';
 async function firmalariGetir() {
   const kayitlar = [];
   try {
-    if (await nesneVar("TBLFIRMA")) {
-      const kolonlar = await kolonKumesi("TBLFIRMA");
+    const firmaTabloAd = await nesneVar(["TBLFIRMA", "TBLFIRM"]);
+    if (firmaTabloAd) {
+      const kolonlar = await kolonKumesi(firmaTabloAd);
       if (kolonlar.has("IND")) {
         const lines = await queryLines(`
 SET NOCOUNT ON;
@@ -829,8 +1338,12 @@ SELECT N'f',
   ${sqlKolon(kolonlar, ["ILCE"])},
   ${sqlKolon(kolonlar, ["SEHIR", "IL"])},
   ${sqlKolon(kolonlar, ["MAIL", "EMAIL", "EPOSTA"])},
-  ${sqlKolon(kolonlar, ["WEBSITE", "WEB"])}
-FROM TBLFIRMA
+  ${sqlKolon(kolonlar, ["WEBSITE", "WEB"])},
+  ${sqlKolon(kolonlar, ["YETKILI", "YETKILIADI", "YETKILI1"])},
+  ${sqlKolon(kolonlar, ["VERGINO", "VERGI_NO", "VKN", "TCKIMLIKNO"])},
+  ${sqlKolon(kolonlar, ["VERGIDAIRESI", "VERGIDAIRE", "VERGI_DAIRESI"])},
+  ${sqlKolon(kolonlar, ["FIRMAADI", "UNVAN", "AD1", "AD"])}
+FROM ${firmaTabloAd}
 ORDER BY IND;
 `);
         for (const line of lines) {
@@ -856,6 +1369,10 @@ ORDER BY IND;
             ]),
             eposta: parca(17),
             web: parca(18),
+            yetkili: parca(19),
+            vergiNo: parca(20),
+            vergiDaire: parca(21),
+            unvan: parca(22),
           });
         }
       }
@@ -1082,6 +1599,18 @@ async function girisOnbilgiGetir(tercihFirma) {
 }
 
 async function girisOnbilgiHazirla(tercihFirma, anahtar) {
+  if (!UDL || !existsSync(UDL)) {
+    return {
+      surum: UYGULAMA_SURUM,
+      ...baglantiOzet(),
+      model: { secim: "otomatik", algilanan: "", kod: "", ad: "", algilananAd: "" },
+      kullanicilar: [],
+      firmalar: [],
+      firma: 0,
+      donemler: [],
+      subeler: [{ no: 1, ad: "MERKEZ" }],
+    };
+  }
   const tercih = tercihFirma || 101;
   const kullanicilar = await kullanicilariGetir();
   const firmalar = await firmalariGetir().catch(() => []);
@@ -1096,8 +1625,7 @@ async function girisOnbilgiHazirla(tercihFirma, anahtar) {
   ]);
   const veri = {
     surum: UYGULAMA_SURUM,
-    server: link.server,
-    database: link.database,
+    ...baglantiOzet(),
     model,
     kullanicilar,
     firmalar,
@@ -1169,6 +1697,85 @@ function hatirlatmaKok() {
 
 function hatirlatmaDosya() {
   return join(hatirlatmaKok(), "hatirlatmalar.json");
+}
+
+function cariNotDosya() {
+  return join(hatirlatmaKok(), "cari-notlar.json");
+}
+
+function cariNotlariOku() {
+  try {
+    const ham = JSON.parse(readFileSync(cariNotDosya(), "utf8"));
+    return ham && typeof ham === "object" && !Array.isArray(ham) ? ham : {};
+  } catch {
+    return {};
+  }
+}
+
+function cariNotlariYaz(nesne) {
+  writeFileSync(cariNotDosya(), JSON.stringify(nesne), "utf8");
+}
+
+function cariNotHaritasi(firma) {
+  const kutu = cariNotlariOku()[String(firma)];
+  return kutu && typeof kutu === "object" && !Array.isArray(kutu) ? kutu : {};
+}
+
+function cariNotCoz(kayit) {
+  if (kayit && typeof kayit === "object" && !Array.isArray(kayit)) {
+    const odeme = String(kayit.odeme || "");
+    return {
+      not: String(kayit.not || ""),
+      odeme: /^\d{4}-\d{2}-\d{2}$/.test(odeme) ? odeme : "",
+      hatirlatma: String(kayit.hatirlatma || ""),
+    };
+  }
+  return { not: String(kayit || ""), odeme: "", hatirlatma: "" };
+}
+
+function cariOdemeHatirlat(firma, kod, ad, not, odeme, hatirlatmaId) {
+  const liste = hatirlatmalariOku();
+  const mevcut = liste.find((row) => hatirlatmaId && row.id === hatirlatmaId)
+    || liste.find((row) => row.kaynak === "cari-odeme" && String(row.cariKod) === String(kod) && Number(row.firma) === Number(firma));
+  if (!odeme) {
+    if (!mevcut) return "";
+    const ix = liste.findIndex((row) => row.id === mevcut.id);
+    if (ix >= 0) liste.splice(ix, 1);
+    hatirlatmalariYaz(liste);
+    hatirlatmaGorevleriniArkaPlanda([mevcut.id], []);
+    return "";
+  }
+  const metin = ("Ödeme · " + (ad || kod) + (not ? " — " + not : "")).slice(0, 500);
+  if (mevcut) {
+    mevcut.gun = odeme;
+    mevcut.saat = "09:00";
+    mevcut.metin = metin;
+    mevcut.gonderildi = false;
+    mevcut.guncelleme = new Date().toISOString();
+    mevcut.kaynak = "cari-odeme";
+    mevcut.cariKod = String(kod);
+    mevcut.firma = Number(firma);
+    hatirlatmalariYaz(liste);
+    hatirlatmaGorevleriniArkaPlanda([], [mevcut]);
+    return mevcut.id;
+  }
+  const item = {
+    id: randomBytes(6).toString("hex"),
+    gun: odeme,
+    saat: "09:00",
+    metin,
+    gonderildi: false,
+    olusturma: new Date().toISOString(),
+    guncelleme: new Date().toISOString(),
+    kaynak: "cari-odeme",
+    cariKod: String(kod),
+    firma: Number(firma),
+    onceGun: 0,
+  };
+  liste.push(item);
+  hatirlatmalariYaz(liste);
+  hatirlatmaGorevleriniArkaPlanda([], [item]);
+  return item.id;
 }
 
 function hatirlatmaGosterVbs() {
@@ -1554,12 +2161,23 @@ function googleSenkronKilitDosya() {
   return join(googleKok(), "senkron.lock");
 }
 
+function googleSenkronKilitCanli(yol) {
+  try {
+    const pid = Number(String(readFileSync(yol, "utf8")).split(" ")[0]);
+    if (!pid || pid === process.pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function googleSenkronKilitAl() {
   const yol = googleSenkronKilitDosya();
   try {
     if (existsSync(yol)) {
       const yas = Date.now() - (statSync(yol).mtimeMs || 0);
-      if (yas < 5 * 60 * 1000) return false;
+      if (yas < 5 * 60 * 1000 && googleSenkronKilitCanli(yol)) return false;
     }
     writeFileSync(yol, String(process.pid) + " " + new Date().toISOString(), "utf8");
     return true;
@@ -2003,28 +2621,40 @@ async function googleHatirlatmaUzaktaSil(item) {
 }
 
 function googleGorevZamanParcala(gorev) {
-  // Tasks API: due yalnızca gün; saat API’de yok. Başlık/notta saat varsa onu kullan.
-  // Tarihsiz görevi “şimdi” yapma — toplu uyarı patlatır.
+  // Tasks API due çoğu zaman T00:00:00Z: bu bir saat değil, takvim günüdür.
+  // İstanbul’a çevirince 03:00 olur ve not, sabah 3’ten sonra “geçmiş”e düşer.
+  // Başlıkta gerçek saat varsa onu kullan; yoksa görev gün boyu takvimde kalsın.
   const due = String(gorev?.due || "").trim();
   let gun = "";
   let saat = "";
+  let tumGun = false;
   const istanbulGun = (iso) => {
     const d = new Date(iso);
-    if (!Number.isFinite(d.getTime())) return "";
+    if (!Number.isFinite(d.getTime())) return null;
     const parts = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Europe/Istanbul",
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", hour12: false,
     }).formatToParts(d);
     const al = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    const ay = String(al("month") || "").padStart(2, "0");
+    const gunNo = String(al("day") || "").padStart(2, "0");
     return {
-      gun: al("year") + "-" + String(al("month")).padStart(2, "0") + "-" + String(al("day")).padStart(2, "0"),
+      gun: al("year") + "-" + ay + "-" + gunNo,
       saat: String(Math.min(23, Number(al("hour")) || 0)).padStart(2, "0") + ":" + String(Math.min(59, Number(al("minute")) || 0)).padStart(2, "0"),
     };
   };
-  if (/^\d{4}-\d{2}-\d{2}/.test(due)) {
-    // due her zaman T00:00:00Z → takvim günü olarak ilk 10 karakter
+  const geceYarisiUtc = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(due);
+  if (geceYarisiUtc) {
     gun = due.slice(0, 10);
+    tumGun = true;
+  } else if (due) {
+    const z = istanbulGun(due);
+    if (z?.gun) {
+      gun = z.gun;
+      if (z.saat && z.saat !== "00:00") saat = z.saat;
+      else tumGun = true;
+    }
   }
   let metin = [gorev?.title, gorev?.notes].filter(Boolean).join(" ");
   // Dışa aktarımda eklenen "HH:MM metin" önekini tekrar saat sanma (Vega notu varsa)
@@ -2035,23 +2665,18 @@ function googleGorevZamanParcala(gorev) {
   const saatBul = metin.match(/(?:saat\s*)?\b([01]?\d|2[0-3])[:\.]([0-5]\d)\b/i);
   if (saatBul) {
     saat = String(saatBul[1]).padStart(2, "0") + ":" + saatBul[2];
-  } else if (due.length > 10) {
-    const z = istanbulGun(due);
-    if (z.gun) {
-      if (!gun) gun = z.gun;
-      if (z.saat !== "00:00") saat = z.saat;
-    }
+    tumGun = false;
   }
   if (!gun) {
     // Telefondaki tarihsiz anımsatma da bugünün listesine gelsin.
     const bugun = istanbulGun(new Date().toISOString());
-    gun = bugun.gun || "";
-    if (!saat) saat = "09:00";
+    gun = bugun?.gun || "";
+    tumGun = true;
   }
   if (!gun) return null;
   if (!saat) saat = "09:00";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(gun) || !/^\d{2}:\d{2}$/.test(saat)) return null;
-  return { gun, saat };
+  return { gun, saat, tumGun };
 }
 
 async function googleGorevListeleri() {
@@ -2077,7 +2702,8 @@ async function googleGorevleriCek() {
     do {
       const params = new URLSearchParams({
         showCompleted: "false",
-        showHidden: "false",
+        showHidden: "true",
+        showDeleted: "false",
         maxResults: "100",
       });
       if (pageToken) params.set("pageToken", pageToken);
@@ -2111,13 +2737,15 @@ async function googleGorevleriIceAktar(liste) {
       const degisti =
         String(item.gun) !== zaman.gun
         || String(item.saat || "") !== zaman.saat
-        || String(item.metin || "") !== metin.slice(0, 500);
+        || String(item.metin || "") !== metin.slice(0, 500)
+        || Boolean(item.tumGun) !== Boolean(zaman.tumGun);
       item.googleTaskId = gorev.id;
       item.googleTaskListId = gorev._listId || item.googleTaskListId || "@default";
       item.kaynak = item.kaynak || "google-task";
       if (!degisti) continue;
       item.gun = zaman.gun;
       item.saat = zaman.saat;
+      item.tumGun = Boolean(zaman.tumGun);
       item.metin = metin.slice(0, 500);
       item.gonderildi = false;
       item.guncelleme = new Date().toISOString();
@@ -2129,6 +2757,7 @@ async function googleGorevleriIceAktar(liste) {
       id: randomBytes(6).toString("hex"),
       gun: zaman.gun,
       saat: zaman.saat,
+      tumGun: Boolean(zaman.tumGun),
       metin: metin.slice(0, 500),
       gonderildi: false,
       olusturma: new Date().toISOString(),
@@ -2434,12 +3063,16 @@ async function googleYazilabilirTakvimler() {
   const secili = String(ayar.calendarId || "primary");
   const liste = [];
   try {
-    const data = await googleApi("/users/me/calendarList?maxResults=100");
+    const data = await googleApi("/users/me/calendarList?maxResults=250&showHidden=true&showDeleted=false");
     for (const takvim of data.items || []) {
       if (!takvim?.id) continue;
       const rol = String(takvim.accessRole || "");
-      if (rol !== "owner" && rol !== "writer") continue;
-      liste.push({ id: takvim.id, primary: Boolean(takvim.primary) });
+      if (rol !== "owner" && rol !== "writer" && rol !== "reader") continue;
+      liste.push({
+        id: takvim.id,
+        primary: Boolean(takvim.primary),
+        yazilabilir: rol === "owner" || rol === "writer",
+      });
     }
   } catch { /* seçili takvim */ }
   if (!liste.some((takvim) => takvim.id === secili || (secili === "primary" && takvim.primary))) {
@@ -2465,6 +3098,9 @@ async function googleOlaylariCek(calendarId) {
       timeMin: bas.toISOString(),
       timeMax: bit.toISOString(),
     });
+    // API varsayılanı odak zamanını (telefondan girilen not) döndürmez.
+    params.append("eventTypes", "default");
+    params.append("eventTypes", "focusTime");
     if (pageToken) params.set("pageToken", pageToken);
     const data = await googleApi("/calendars/" + calendarId + "/events?" + params.toString());
     for (const olay of data.items || []) {
@@ -2476,7 +3112,7 @@ async function googleOlaylariCek(calendarId) {
   return olaylar;
 }
 
-async function googleHatirlatmalariIceAktar(liste, calendarId, hamId) {
+async function googleHatirlatmalariIceAktar(liste, calendarId, hamId, secenek = {}) {
   let iceEklenen = 0;
   let iceGuncellenen = 0;
   const olaylar = await googleOlaylariCek(calendarId);
@@ -2516,6 +3152,7 @@ async function googleHatirlatmalariIceAktar(liste, calendarId, hamId) {
         if (!item.googleEventId) item.googleEventId = olay.id;
         item.kaynak = item.kaynak || "google";
         if (yer) item.yer = yer;
+        if (secenek.saltOkuma) item.googleSyncAtla = true;
         continue;
       }
       item.gun = zaman.gun;
@@ -2528,7 +3165,7 @@ async function googleHatirlatmalariIceAktar(liste, calendarId, hamId) {
       item.kaynak = item.kaynak || "google";
       item.googleGunBoyu = gunBoyu;
       if (olay.eventType) item.googleEventType = String(olay.eventType);
-      if (olayTip && olayTip !== "default") item.googleSyncAtla = true;
+      if ((olayTip && olayTip !== "default") || secenek.saltOkuma) item.googleSyncAtla = true;
       // Google’dan gelen/güncellenen notu tekrar aktif göster
       item.gonderildi = false;
       item.guncelleme = new Date(Math.max(googleGuncelleme, Date.now())).toISOString();
@@ -2551,7 +3188,7 @@ async function googleHatirlatmalariIceAktar(liste, calendarId, hamId) {
       kaynak: "google",
       googleGunBoyu: gunBoyu,
       googleEventType: olay.eventType ? String(olay.eventType) : "default",
-      googleSyncAtla: Boolean(olayTip && olayTip !== "default"),
+      googleSyncAtla: Boolean((olayTip && olayTip !== "default") || secenek.saltOkuma),
       onceGun: 0,
     };
     liste.push(item);
@@ -2561,6 +3198,92 @@ async function googleHatirlatmalariIceAktar(liste, calendarId, hamId) {
     iceEklenen += 1;
   }
   return { iceEklenen, iceGuncellenen };
+}
+
+const SABIT_TATILLER = [
+  { ay: 1, gun: 1, ad: "Yılbaşı" },
+  { ay: 4, gun: 23, ad: "Ulusal Egemenlik ve Çocuk Bayramı" },
+  { ay: 5, gun: 1, ad: "Emek ve Dayanışma Günü" },
+  { ay: 5, gun: 19, ad: "Atatürk'ü Anma, Gençlik ve Spor Bayramı" },
+  { ay: 7, gun: 15, ad: "Demokrasi ve Milli Birlik Günü" },
+  { ay: 8, gun: 30, ad: "Zafer Bayramı" },
+  { ay: 10, gun: 29, ad: "Cumhuriyet Bayramı" },
+];
+
+const VARSAYILAN_TATIL_ARALIK = [
+  { bas: "2026-03-20", bit: "2026-03-22", ad: "Ramazan Bayramı" },
+  { bas: "2026-05-27", bit: "2026-05-30", ad: "Kurban Bayramı" },
+  { bas: "2027-03-09", bit: "2027-03-11", ad: "Ramazan Bayramı" },
+  { bas: "2027-05-16", bit: "2027-05-19", ad: "Kurban Bayramı" },
+];
+
+function tatilDosya() {
+  return join(hatirlatmaKok(), "tatiller.json");
+}
+
+function isoParcala(iso) {
+  const parca = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  if (!parca) return null;
+  const y = Number(parca[1]);
+  const a = Number(parca[2]);
+  const g = Number(parca[3]);
+  if (a < 1 || a > 12 || g < 1 || g > 31) return null;
+  const tarih = new Date(y, a - 1, g);
+  if (tarih.getFullYear() !== y || tarih.getMonth() !== a - 1 || tarih.getDate() !== g) return null;
+  return { y, a, g, tarih };
+}
+
+function isoBirlestir(tarih) {
+  return tarih.getFullYear() + "-" + String(tarih.getMonth() + 1).padStart(2, "0") + "-" + String(tarih.getDate()).padStart(2, "0");
+}
+
+function isoKaydir(iso, gunSayisi) {
+  const parca = isoParcala(iso);
+  if (!parca) return String(iso || "");
+  parca.tarih.setDate(parca.tarih.getDate() + gunSayisi);
+  return isoBirlestir(parca.tarih);
+}
+
+function tatilAralikTemizle(ham) {
+  const bas = String(ham?.bas || "").trim();
+  const bit = String(ham?.bit || "").trim();
+  const ad = String(ham?.ad || "").trim().slice(0, 80);
+  if (!isoParcala(bas) || !isoParcala(bit) || bas > bit) return null;
+  const fark = Math.round((isoParcala(bit).tarih - isoParcala(bas).tarih) / 86400000);
+  if (fark > 45) return null;
+  return { bas, bit, ad: ad || "Tatil" };
+}
+
+function tatilAraliklariOku() {
+  try {
+    const ham = JSON.parse(readFileSync(tatilDosya(), "utf8"));
+    const liste = Array.isArray(ham?.araliklar) ? ham.araliklar : null;
+    if (!liste) return VARSAYILAN_TATIL_ARALIK.map((item) => ({ ...item }));
+    return liste.map(tatilAralikTemizle).filter(Boolean).slice(0, 40);
+  } catch {
+    return VARSAYILAN_TATIL_ARALIK.map((item) => ({ ...item }));
+  }
+}
+
+function tatilAraliklariYaz(araliklar) {
+  const temiz = (Array.isArray(araliklar) ? araliklar : []).map(tatilAralikTemizle).filter(Boolean).slice(0, 40);
+  writeFileSync(tatilDosya(), JSON.stringify({ araliklar: temiz }, null, 2), "utf8");
+  return temiz;
+}
+
+function tatilGunuMu(iso, araliklar) {
+  const parca = isoParcala(iso);
+  if (!parca) return false;
+  const hafta = parca.tarih.getDay();
+  if (hafta === 0 || hafta === 6) return true;
+  if (SABIT_TATILLER.some((tatil) => tatil.ay === parca.a && tatil.gun === parca.g)) return true;
+  return araliklar.some((aralik) => iso >= aralik.bas && iso <= aralik.bit);
+}
+
+function ilkIsGunu(iso, araliklar) {
+  let gun = String(iso || "");
+  for (let adim = 0; adim < 60 && tatilGunuMu(gun, araliklar); adim += 1) gun = isoKaydir(gun, 1);
+  return gun;
 }
 
 function odemeTakvimKapaliMi(durum) {
@@ -2577,12 +3300,15 @@ function odemeTakvimMetin(kayit) {
   const tutar = Number(kayit.tutar || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₺";
   const parcalar = [turAd + " " + yonAd, kayit.firma, kayit.belge, tutar].filter(Boolean);
   if (kayit.takas) parcalar.push("Takas");
+  if (kayit.vade && kayit.vade !== kayit.gun) {
+    parcalar.push("Vade " + kayit.vade.slice(8, 10) + "." + kayit.vade.slice(5, 7) + "." + kayit.vade.slice(0, 4));
+  }
   return parcalar.join(" · ").slice(0, 500);
 }
 
 function odemeTakvimAnahtar(kayit) {
   return createHash("sha1")
-    .update([kayit.tur, kayit.yon, kayit.gun, kayit.belge, kayit.firma, String(Number(kayit.tutar) || 0)].join("|"), "utf8")
+    .update([kayit.tur, kayit.yon, kayit.vade || kayit.gun, kayit.belge, kayit.firma, String(Number(kayit.tutar) || 0)].join("|"), "utf8")
     .digest("hex")
     .slice(0, 20);
 }
@@ -2718,8 +3444,11 @@ async function odemeTakvimKayitlariGetir(firma, donem, basGun, bitGun, ciroDahil
   const firmaNo = tamSayi(firma);
   const donemNo = tamSayi(donem);
   if (!firmaNo || !donemNo) return [];
-  const bas = `CONVERT(datetime, N'${String(basGun).slice(8, 10)}.${String(basGun).slice(5, 7)}.${String(basGun).slice(0, 4)}', 104)`;
-  const bit = `DATEADD(day, 1, CONVERT(datetime, N'${String(bitGun).slice(8, 10)}.${String(bitGun).slice(5, 7)}.${String(bitGun).slice(0, 4)}', 104))`;
+  const araliklar = tatilAraliklariOku();
+  const sorguBas = isoKaydir(basGun, -45);
+  const sorguBit = isoKaydir(bitGun, 45);
+  const bas = `CONVERT(datetime, N'${String(sorguBas).slice(8, 10)}.${String(sorguBas).slice(5, 7)}.${String(sorguBas).slice(0, 4)}', 104)`;
+  const bit = `DATEADD(day, 1, CONVERT(datetime, N'${String(sorguBit).slice(8, 10)}.${String(sorguBit).slice(5, 7)}.${String(sorguBit).slice(0, 4)}', 104))`;
   const temiz = (ifade) => `REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(CAST(${ifade} AS nvarchar(200)), N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
   const kaynaklar = [
     { tur: "cek", yon: "tahsilat", view: "VARESALINANCEKLER", islem: "CEKISLEM" },
@@ -2809,7 +3538,16 @@ ORDER BY k.${tarihAlan};
       });
     }
   }
-  return kayitlar;
+  const sonuc = [];
+  for (const kayit of kayitlar) {
+    if (kayit.tur === "cek" || kayit.tur === "senet") {
+      const vade = kayit.gun;
+      kayit.vade = vade;
+      kayit.gun = ilkIsGunu(vade, araliklar);
+    }
+    if (kayit.gun >= basGun && kayit.gun <= bitGun) sonuc.push(kayit);
+  }
+  return sonuc;
 }
 
 async function odemeTakvimHatirlatmalariSenkronize(liste, firma, donem) {
@@ -3093,7 +3831,9 @@ async function googleHatirlatmalariSenkronize(baglam = {}) {
   try {
     const takvimler = await googleYazilabilirTakvimler();
     for (const takvim of takvimler) {
-      const ice = await googleHatirlatmalariIceAktar(liste, encodeURIComponent(takvim.id), takvim.id);
+      const ice = await googleHatirlatmalariIceAktar(liste, encodeURIComponent(takvim.id), takvim.id, {
+        saltOkuma: takvim.yazilabilir === false,
+      });
       iceEklenen += ice.iceEklenen;
       iceGuncellenen += ice.iceGuncellenen;
     }
@@ -3511,6 +4251,7 @@ async function whatsappAc() {
     useMultiFileAuthState,
     DisconnectReason,
     Browsers,
+    fetchLatestWaWebVersion,
   } = await disPaket("@whiskeysockets/baileys");
   const pino = (await disPaket("pino")).default;
   const qrcode = await disPaket("qrcode");
@@ -3520,7 +4261,13 @@ async function whatsappAc() {
   const { state, saveCreds } = await useMultiFileAuthState(klasor);
   wa.durum = "baglaniyor";
   wa.hata = "";
+  let surum;
+  try {
+    const sonuc = await fetchLatestWaWebVersion();
+    if (Array.isArray(sonuc?.version) && sonuc.version.length === 3) surum = sonuc.version;
+  } catch { /* gömülü sürüm kullanılır */ }
   const sock = makeWASocket({
+    ...(surum ? { version: surum } : {}),
     auth: state,
     logger: pino({ level: "silent" }),
     browser: Browsers.windows("Vega Raporlama"),
@@ -3530,7 +4277,25 @@ async function whatsappAc() {
   wa.sock = sock;
   whatsappRehberDinle(sock);
   sock.ev.on("creds.update", saveCreds);
+  const qrZaman = setTimeout(() => {
+    if (wa.sock !== sock || wa.durum === "bagli" || wa.durum === "qr" || wa.kapanis) return;
+    try { sock.end(undefined); } catch { /* soket kapanamadı */ }
+    if (wa.sock === sock) wa.sock = null;
+    if (wa.qrDeneme) {
+      wa.durum = "hata";
+      wa.hata = "WhatsApp yanıt vermedi. QR oluşturulamadı.";
+      return;
+    }
+    wa.qrDeneme = 1;
+    wa.hata = "Eski oturum yanıt vermedi. Yeni QR hazırlanıyor…";
+    try { rmSync(klasor, { recursive: true, force: true }); } catch { /* oturum silinemedi */ }
+    whatsappAc().catch((error) => {
+      wa.durum = "hata";
+      wa.hata = error.message || "QR oluşturulamadı.";
+    });
+  }, 12000);
   sock.ev.on("connection.update", (update) => {
+    if (update.qr || update.connection === "open" || update.connection === "close") clearTimeout(qrZaman);
     if (update.qr) {
       toDataURL(update.qr, { margin: 1, width: 280 }).then((adres) => {
         if (wa.sock !== sock) return;
@@ -3553,14 +4318,28 @@ async function whatsappAc() {
       const kod = update.lastDisconnect?.error?.output?.statusCode;
       if (wa.sock === sock) wa.sock = null;
       wa.qr = "";
+      if (kod === 405) {
+        wa.durum = "hata";
+        wa.hata = "WhatsApp bu bağlantıyı reddetti. Pencereyi kapatıp yeniden açın.";
+        return;
+      }
       const cikis = wa.kapanis || kod === DisconnectReason.loggedOut || kod === DisconnectReason.forbidden;
       if (cikis) {
         wa.durum = "kapali";
         wa.ad = "";
         wa.telefon = "";
         if (kod === DisconnectReason.loggedOut || kod === DisconnectReason.forbidden) {
-          wa.hata = "Telefon bağlantısı kapandı. Yeniden QR okutun.";
+          wa.hata = "Telefon bağlantısı kapandı. Yeni QR hazırlanıyor…";
           try { rmSync(klasor, { recursive: true, force: true }); } catch { /* oturum silinemedi */ }
+          if (!wa.kapanis) {
+            setTimeout(() => {
+              if (wa.kapanis || wa.sock) return;
+              whatsappAc().catch((error) => {
+                wa.durum = "hata";
+                wa.hata = error.message || "QR oluşturulamadı.";
+              });
+            }, 600);
+          }
         }
         return;
       }
@@ -3585,6 +4364,7 @@ async function whatsappBagla() {
     return whatsappDurum();
   }
   wa.kapanis = false;
+  wa.qrDeneme = 0;
   wa.baslatma = whatsappAc().finally(() => { wa.baslatma = null; });
   await wa.baslatma;
   return whatsappDurum();
@@ -3747,29 +4527,61 @@ function kuruluBaslatVbsIcerik() {
   return [
     'Set sh = CreateObject("Wscript.Shell")',
     'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Function SurumBuyuk(a, b)',
+    '  Dim pa, pb, i, na, nb',
+    '  pa = Split(a & "", ".")',
+    '  pb = Split(b & "", ".")',
+    '  For i = 0 To 2',
+    '    na = 0: nb = 0',
+    '    If i <= UBound(pa) Then If IsNumeric(pa(i)) Then na = CLng(pa(i))',
+    '    If i <= UBound(pb) Then If IsNumeric(pb(i)) Then nb = CLng(pb(i))',
+    '    If na > nb Then SurumBuyuk = True: Exit Function',
+    '    If na < nb Then SurumBuyuk = False: Exit Function',
+    '  Next',
+    '  SurumBuyuk = False',
+    'End Function',
     'klasor = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\Vega Raporlama"',
     'exe = klasor & "\\VegaRaporlama.exe"',
     'guncelKlasor = klasor & "\\guncelleme"',
+    'kuruluSurum = ""',
+    'surumDosya = klasor & "\\surum.txt"',
+    'If fso.FileExists(surumDosya) Then',
+    '  On Error Resume Next',
+    '  Set ts = fso.OpenTextFile(surumDosya, 1)',
+    '  kuruluSurum = Trim(ts.ReadLine)',
+    '  ts.Close',
+    '  On Error GoTo 0',
+    'End If',
     'enYeni = ""',
+    'enSurum = ""',
     'If fso.FolderExists(guncelKlasor) Then',
     '  For Each dosya In fso.GetFolder(guncelKlasor).Files',
     '    ad = LCase(dosya.Name)',
     '    If Right(ad, 4) = ".exe" And Left(ad, 14) = "vegaraporlama-" And dosya.Size > 1000000 Then',
-    '      If enYeni = "" Then',
+    '      parca = Mid(dosya.Name, 15, Len(dosya.Name) - 18)',
+    '      If enYeni = "" Or SurumBuyuk(parca, enSurum) Then',
     '        enYeni = dosya.Path',
-    '      ElseIf dosya.DateLastModified > fso.GetFile(enYeni).DateLastModified Then',
-    '        enYeni = dosya.Path',
+    '        enSurum = parca',
     '      End If',
     '    End If',
     '  Next',
     'End If',
     'If enYeni <> "" Then',
     '  kur = Not fso.FileExists(exe)',
-    '  If fso.FileExists(exe) Then kur = fso.GetFile(enYeni).DateLastModified > fso.GetFile(exe).DateLastModified',
+    '  If fso.FileExists(exe) Then',
+    '    If kuruluSurum <> "" Then',
+    '      kur = SurumBuyuk(enSurum, kuruluSurum)',
+    '    Else',
+    '      kur = fso.GetFile(enYeni).DateLastModified > fso.GetFile(exe).DateLastModified',
+    '    End If',
+    '  End If',
     '  If kur Then',
     '    On Error Resume Next',
+    '    boyut = fso.GetFile(enYeni).Size',
     '    fso.CopyFile enYeni, exe, True',
-    '    If Err.Number = 0 Then fso.DeleteFile enYeni, True',
+    '    If Err.Number = 0 Then',
+    '      If fso.GetFile(exe).Size = boyut Then fso.DeleteFile enYeni, True',
+    '    End If',
     '    On Error GoTo 0',
     '  End If',
     'End If',
@@ -3908,9 +4720,7 @@ function masaustuUygulamaIlkAcilisGuncelle() {
     const exeYol = join(kurulum, "VegaRaporlama.exe");
     const govde = existsSync(exeYol) ? kuruluBaslatVbsIcerik() : masaustuBaslatVbsIcerik();
     writeFileSync(vbsKurulum, govde, "utf8");
-    try {
-      if (existsSync(masaustuKok())) writeFileSync(vbsMasaustu, govde, "utf8");
-    } catch { /* masaüstü kilitli */ }
+    try { if (existsSync(vbsMasaustu)) unlinkSync(vbsMasaustu); } catch { /* masaüstünden silinemedi */ }
     for (const ad of ["expert-bilisim.ico", "expert-bilisim.png", "expert-logo.png", "expert-logo-teklif.png", "vega-yazilim-logo.png"]) {
       const kaynak = ilkVarolan([
         join(kaynakKok(), "assets", ad),
@@ -3935,6 +4745,73 @@ function guncellemeDurumAl() {
   };
 }
 
+function guncellemeAjan() {
+  if (guncellemeAjan.ajan) return guncellemeAjan.ajan;
+  try {
+    const { Agent } = require("undici");
+    guncellemeAjan.ajan = new Agent({ connect: { family: 4, timeout: 20000 } });
+  } catch {
+    guncellemeAjan.ajan = undefined;
+  }
+  return guncellemeAjan.ajan;
+}
+
+async function guncellemeFetch(url, headers) {
+  let son = null;
+  for (let deneme = 1; deneme <= 3; deneme += 1) {
+    try {
+      return await fetch(url, {
+        headers,
+        redirect: "follow",
+        dispatcher: guncellemeAjan(),
+      });
+    } catch (error) {
+      const neden = error.cause?.code || error.cause?.message || error.message || String(error);
+      son = new Error(neden);
+      guncellemeLogYaz("baglanti " + deneme + ": " + neden);
+      await new Promise((resolve) => setTimeout(resolve, 700 * deneme));
+    }
+  }
+  throw son || new Error("Güncelleme sunucusuna bağlanılamadı.");
+}
+
+function httpsCevap(url, headers, yon = 0) {
+  if (yon > 6) return Promise.reject(new Error("Çok fazla yönlendirme."));
+  const { request } = require("node:https");
+  const hedef = new URL(url);
+  return new Promise((resolve, reject) => {
+    const req = request({
+      protocol: hedef.protocol,
+      hostname: hedef.hostname,
+      path: hedef.pathname + hedef.search,
+      method: "GET",
+      family: 4,
+      headers,
+      timeout: 180000,
+    }, (res) => {
+      const kod = res.statusCode || 0;
+      if ([301, 302, 303, 307, 308].includes(kod) && res.headers.location) {
+        res.resume();
+        resolve(httpsCevap(new URL(res.headers.location, url).href, headers, yon + 1));
+        return;
+      }
+      resolve(res);
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("Bağlantı zaman aşımı.")));
+    req.end();
+  });
+}
+
+function httpsMetin(url, headers) {
+  return httpsCevap(url, headers).then((res) => new Promise((resolve, reject) => {
+    const parca = [];
+    res.on("data", (buf) => parca.push(buf));
+    res.on("end", () => resolve({ status: res.statusCode || 0, metin: Buffer.concat(parca).toString("utf8") }));
+    res.on("error", reject);
+  }));
+}
+
 async function githubSonSurum() {
   const headers = {
     Accept: "application/vnd.github+json",
@@ -3942,48 +4819,100 @@ async function githubSonSurum() {
   };
   let sonHata = "";
   try {
-    const yanit = await fetch(`https://api.github.com/repos/${GUNCELLEME_REPO}/releases/latest`, { headers });
-    if (!yanit.ok) throw new Error("GitHub API " + yanit.status);
-    const veri = await yanit.json();
+    let veri = null;
+    try {
+      const yanit = await httpsMetin(`https://api.github.com/repos/${GUNCELLEME_REPO}/releases/latest`, headers);
+      if (yanit.status < 200 || yanit.status >= 300) throw new Error("GitHub API " + yanit.status);
+      veri = JSON.parse(yanit.metin);
+    } catch (error) {
+      const yanit = await guncellemeFetch(`https://api.github.com/repos/${GUNCELLEME_REPO}/releases/latest`, headers);
+      if (!yanit.ok) throw error;
+      veri = await yanit.json();
+    }
     const surum = String(veri.tag_name || "").replace(/^v/i, "");
-    const exe = (veri.assets || []).find((a) => /^VegaRaporlama\.exe$/i.test(String(a.name || "")));
+    const exeler = (veri.assets || []).filter((a) => /\.exe$/i.test(String(a.name || "")));
+    const exe = exeler.find((a) => /^VegaRaporlama\.exe$/i.test(String(a.name || "")))
+      || exeler.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))[0];
     if (!surum) throw new Error("Release sürümü yok.");
-    if (!exe?.browser_download_url) throw new Error("Release’te VegaRaporlama.exe yok.");
-    return { surum, url: exe.browser_download_url, boyut: Number(exe.size) || 0 };
+    if (!exe?.browser_download_url) throw new Error("Release’te exe yok.");
+    const etiketli = `https://github.com/${GUNCELLEME_REPO}/releases/download/v${surum}/VegaRaporlama.exe`;
+    return { surum, url: exe.browser_download_url, yedekUrl: etiketli, boyut: Number(exe.size) || 0 };
   } catch (error) {
     sonHata = error.message || String(error);
     guncellemeLogYaz("api: " + sonHata);
   }
-  // API kapalı/engelli ise doğrudan latest download + yönlendirme etiketinden sürüm
   const direkt = `https://github.com/${GUNCELLEME_REPO}/releases/latest/download/VegaRaporlama.exe`;
   try {
-    const yanit = await fetch(`https://github.com/${GUNCELLEME_REPO}/releases/latest`, {
-      headers: { "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM, Accept: "text/html" },
-      redirect: "follow",
+    const yanit = await httpsMetin(`https://github.com/${GUNCELLEME_REPO}/releases/latest`, {
+      "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM,
+      Accept: "text/html",
     });
-    const html = await yanit.text();
-    const tag = (html.match(/\/releases\/tag\/v?(\d+\.\d+\.\d+)/) || [])[1]
-      || (String(yanit.url || "").match(/\/tag\/v?(\d+\.\d+\.\d+)/) || [])[1]
-      || "";
+    const html = yanit.metin || "";
+    const tag = (html.match(/\/releases\/tag\/v?(\d+\.\d+\.\d+)/) || [])[1] || "";
     if (!tag) throw new Error(sonHata || "Sürüm etiketi okunamadı.");
-    return { surum: tag, url: direkt, boyut: 0 };
+    return {
+      surum: tag,
+      url: `https://github.com/${GUNCELLEME_REPO}/releases/download/v${tag}/VegaRaporlama.exe`,
+      yedekUrl: direkt,
+      boyut: 0,
+    };
   } catch (error) {
     throw new Error(sonHata || error.message || "GitHub sürüm bilgisi alınamadı.");
   }
 }
 
-async function dosyaIndir(url, hedef) {
-  const yanit = await fetch(url, {
-    headers: { "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM, Accept: "application/octet-stream" },
-    redirect: "follow",
-  });
-  if (!yanit.ok) throw new Error("İndirme başarısız (" + yanit.status + ").");
+function guncellemeMb(bayt) {
+  return (Math.max(0, Number(bayt) || 0) / (1024 * 1024)).toFixed(1).replace(".", ",");
+}
+
+function guncellemeIlerlemeYaz(surum, alinan, toplam) {
+  guncellemeDurum.alinan = alinan;
+  guncellemeDurum.toplam = toplam || guncellemeDurum.toplam || 0;
+  const t = guncellemeDurum.toplam;
+  guncellemeDurum.yuzde = t ? Math.min(99, Math.round((alinan * 100) / t)) : 0;
+  guncellemeDurum.mesaj = t
+    ? "v" + surum + " indiriliyor… " + guncellemeMb(alinan) + " / " + guncellemeMb(t) + " MB (%" + guncellemeDurum.yuzde + ")"
+    : "v" + surum + " indiriliyor… " + guncellemeMb(alinan) + " MB";
+  guncellemeDurum.zaman = new Date().toISOString();
+}
+
+async function dosyaIndir(url, hedef, surum) {
+  const headers = {
+    "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM,
+    Accept: "application/octet-stream",
+  };
+  const res = await httpsCevap(url, headers);
+  const kod = res.statusCode || 0;
+  if (kod < 200 || kod >= 300) {
+    res.resume();
+    throw new Error("İndirme başarısız (" + kod + ").");
+  }
+  const toplam = Number(res.headers["content-length"]) || 0;
   mkdirSync(dirname(hedef), { recursive: true });
   const gecici = hedef + ".part";
   try { unlinkSync(gecici); } catch { /* yok */ }
-  const buf = Buffer.from(await yanit.arrayBuffer());
-  if (buf.length < 1024 * 1024) throw new Error("İndirilen dosya çok küçük (" + buf.length + ").");
-  writeFileSync(gecici, buf);
+  const alinan = await new Promise((resolve, reject) => {
+    const yaz = createWriteStream(gecici);
+    let gelen = 0;
+    let son = 0;
+    res.on("data", (parca) => {
+      gelen += parca.length;
+      const simdi = Date.now();
+      if (simdi - son > 250) {
+        son = simdi;
+        guncellemeIlerlemeYaz(surum, gelen, toplam);
+      }
+    });
+    res.on("error", reject);
+    yaz.on("error", reject);
+    yaz.on("finish", () => resolve(gelen));
+    res.pipe(yaz);
+  });
+  guncellemeIlerlemeYaz(surum, alinan, toplam || alinan);
+  if (alinan < 1024 * 1024) {
+    try { unlinkSync(gecici); } catch { /* yok */ }
+    throw new Error("İndirilen dosya çok küçük (" + alinan + ").");
+  }
   try { unlinkSync(hedef); } catch { /* yok */ }
   renameSync(gecici, hedef);
 }
@@ -4015,7 +4944,7 @@ function psTekTirnak(yazi) {
   return "'" + String(yazi || "").replace(/'/g, "''") + "'";
 }
 
-function exeGuncellemesiniUygula(yeniExe) {
+async function exeGuncellemesiniUygula(yeniExe) {
   const hedef = kuruluExeYolu();
   if (!hedef || !existsSync(hedef)) throw new Error("Kurulu VegaRaporlama.exe bulunamadı.");
   if (!existsSync(yeniExe)) throw new Error("İndirilen exe yok.");
@@ -4054,6 +4983,9 @@ function exeGuncellemesiniUygula(yeniExe) {
     "    if (Test-Path -LiteralPath $eski) { Remove-Item -LiteralPath $eski -Force -ErrorAction SilentlyContinue }",
     "    if (Test-Path -LiteralPath $hedef) { Rename-Item -LiteralPath $hedef -NewName ([IO.Path]::GetFileName($eski)) -Force -ErrorAction Stop }",
     "    Copy-Item -LiteralPath $yeni -Destination $hedef -Force -ErrorAction Stop",
+    "    $kaynakBoyut = (Get-Item -LiteralPath $yeni).Length",
+    "    $kopyaBoyut = (Get-Item -LiteralPath $hedef).Length",
+    "    if ($kopyaBoyut -ne $kaynakBoyut) { throw ('boyut uyusmadi ' + $kopyaBoyut + ' ' + $kaynakBoyut) }",
     "    $oldu = $true",
     "    break",
     "  } catch {",
@@ -4087,31 +5019,84 @@ function exeGuncellemesiniUygula(yeniExe) {
     "Remove-Item -LiteralPath $eski -Force -ErrorAction SilentlyContinue",
     "Yaz 'bitti'",
   ].join("\r\n");
-  const baslatVbs = join(kok, "guncelle-baslat.vbs");
   writeFileSync(ps1, "\uFEFF" + govde, "utf8");
-  writeFileSync(baslatVbs, [
+  const vbs = join(kok, "guncelle-baslat.vbs");
+  // Betik yalnizca ASCII. Yol, WScript'in kendi dosya adindan gelir; kullanici adindaki
+  // Turkce harf UTF-8 dosyada bozulup kopyanin hic calismamasina yol aciyordu.
+  writeFileSync(vbs, [
     'Set sh = CreateObject("Wscript.Shell")',
-    `sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${ps1.replace(/"/g, '""')}""", 0, False`,
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'klasor = fso.GetParentFolderName(WScript.ScriptFullName)',
+    'ps1 = klasor & "\\guncelle.ps1"',
+    'sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & ps1 & """", 0, False',
     "",
-  ].join("\r\n"), "utf8");
+  ].join("\r\n"), "ascii");
   guncellemeLogYaz("uygulama betigi yazildi: " + hedef);
-  const wscript = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
-  const child = spawn(wscript, ["//B", "//Nologo", baslatVbs], { windowsHide: true, stdio: "ignore" });
-  let kapandi = false;
-  const kapat = () => {
-    if (kapandi) return;
-    kapandi = true;
-    setTimeout(() => process.exit(0), 400);
-  };
-  child.on("error", (error) => {
-    guncellemeLogYaz("baslatici acilamadi: " + (error.message || error));
-    kapat();
+  const once = guncellemeLogOku();
+  guncellemeVbsAc(vbs);
+  let basladi = await guncellemeYardimciBekle(once, 2500);
+  if (!basladi) {
+    guncellemeLogYaz("vbs kurulumu baslamadi, powershell deneniyor");
+    guncellemePowershellAc(ps1);
+    basladi = await guncellemeYardimciBekle(once, 3000);
+  }
+  if (!basladi) {
+    guncellemeLogYaz("kurulum betigi baslamadi");
+    guncellemeDurum.durum = "hata";
+    guncellemeDurum.yuzde = 100;
+    guncellemeDurum.mesaj = "Güncelleme indirildi ama kurulamadı. Programı kapatıp kısayoldan yeniden açın.";
+    return;
+  }
+  guncellemeDurum.yuzde = 100;
+  guncellemeDurum.mesaj = "Kuruluyor, program yeniden açılacak…";
+  setTimeout(() => process.exit(0), 400);
+}
+
+function guncellemeLogOku() {
+  try { return readFileSync(join(kurulumKok(), "guncelleme-log.txt"), "utf8"); }
+  catch { return ""; }
+}
+
+function guncellemeVbsAc(vbs) {
+  const vbsCalistir = spawn("wscript.exe", ["//B", "//Nologo", vbs], { detached: true, windowsHide: true, stdio: "ignore" });
+  vbsCalistir.unref();
+  vbsCalistir.on("error", (error) => guncellemeLogYaz("baslatici acilamadi: " + (error.message || error)));
+}
+
+function guncellemePowershellAc(ps1) {
+  const ps = spawn("powershell.exe", [
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1,
+  ], { detached: true, windowsHide: true, stdio: "ignore" });
+  ps.unref();
+  ps.on("error", (error) => guncellemeLogYaz("powershell acilamadi: " + (error.message || error)));
+}
+
+function guncellemeYardimciBekle(once, ms) {
+  return new Promise((resolve) => {
+    const bas = Date.now();
+    const bak = () => {
+      if (guncellemeLogOku().slice(once.length).includes("uygula pid=")) return resolve(true);
+      if (Date.now() - bas >= ms) return resolve(false);
+      setTimeout(bak, 200);
+    };
+    bak();
   });
-  child.on("exit", (code) => {
-    guncellemeLogYaz("baslatici ayrildi " + code);
-    kapat();
-  });
-  setTimeout(kapat, 8000);
+}
+
+function bekleyenGuncellemeExe() {
+  const kok = join(kurulumKok(), "guncelleme");
+  if (!existsSync(kok)) return null;
+  let secilen = null;
+  for (const ad of readdirSync(kok)) {
+    const es = /^VegaRaporlama-(\d+\.\d+\.\d+)\.exe$/i.exec(ad);
+    if (!es || surumKarsilastir(UYGULAMA_SURUM, es[1]) >= 0) continue;
+    const yol = join(kok, ad);
+    try {
+      if (statSync(yol).size < 1024 * 1024) continue;
+    } catch { continue; }
+    if (!secilen || surumKarsilastir(secilen.surum, es[1]) < 0) secilen = { yol, surum: es[1] };
+  }
+  return secilen;
 }
 
 async function guncellemeKontrolEt(otomatikUygula = true) {
@@ -4128,7 +5113,20 @@ async function guncellemeKontrolEt(otomatikUygula = true) {
   try {
     guncellemeDurum.durum = "kontrol";
     guncellemeDurum.mesaj = "Sürüm kontrol ediliyor…";
+    guncellemeDurum.alinan = 0;
+    guncellemeDurum.toplam = 0;
+    guncellemeDurum.yuzde = 0;
     guncellemeDurum.zaman = new Date().toISOString();
+    const hazir = otomatikUygula ? bekleyenGuncellemeExe() : null;
+    if (hazir && guncellemeUygulanabilirMi() && kuruluExeYolu()) {
+      guncellemeDurum.yeniSurum = hazir.surum;
+      guncellemeDurum.durum = "uygulaniyor";
+      guncellemeDurum.yuzde = 100;
+      guncellemeDurum.mesaj = "İndirilen v" + hazir.surum + " uygulanıyor, program yeniden açılacak…";
+      await new Promise((r) => setTimeout(r, 800));
+      await exeGuncellemesiniUygula(hazir.yol);
+      return guncellemeDurumAl();
+    }
     const son = await githubSonSurum();
     guncellemeDurum.yeniSurum = son.surum;
     if (surumKarsilastir(UYGULAMA_SURUM, son.surum) >= 0) {
@@ -4145,19 +5143,37 @@ async function guncellemeKontrolEt(otomatikUygula = true) {
     }
     if (!kuruluExeYolu()) throw new Error("Kurulu VegaRaporlama.exe bulunamadı.");
     guncellemeDurum.durum = "indiriliyor";
-    guncellemeDurum.mesaj = "v" + son.surum + " indiriliyor (program açıkken)…";
+    guncellemeDurum.toplam = son.boyut || 0;
+    guncellemeDurum.mesaj = "v" + son.surum + " indiriliyor…";
     const kok = join(kurulumKok(), "guncelleme");
     mkdirSync(kok, { recursive: true });
     const hedef = join(kok, "VegaRaporlama-" + son.surum + ".exe");
-    await dosyaIndir(son.url, hedef);
+    const beklenen = Number(son.boyut) || 0;
+    const hazirDosya = existsSync(hedef) ? statSync(hedef).size : 0;
+    if (hazirDosya > 1024 * 1024 && (!beklenen || hazirDosya >= beklenen - 4096)) {
+      guncellemeLogYaz("indirilmis paket kullanildi: " + hazirDosya);
+      guncellemeDurum.alinan = hazirDosya;
+      guncellemeDurum.toplam = beklenen || hazirDosya;
+      guncellemeDurum.yuzde = 100;
+      guncellemeDurum.mesaj = "v" + son.surum + " daha önce indirilmiş, kuruluyor…";
+    } else {
+      try {
+        await dosyaIndir(son.url, hedef, son.surum);
+      } catch (error) {
+        if (!son.yedekUrl || son.yedekUrl === son.url) throw error;
+        guncellemeLogYaz("yedek indirme: " + (error.message || error));
+        await dosyaIndir(son.yedekUrl, hedef, son.surum);
+      }
+    }
     const boyut = statSync(hedef).size;
     if (boyut < 1024 * 1024) throw new Error("İndirilen dosya çok küçük.");
     guncellemeDurum.durum = "uygulaniyor";
     // node ile açıksa exe’yi sessiz güncelle (oturumu kapatma); SEA ise yeniden başlat
     if (paketMi() || /VegaRaporlama\.exe$/i.test(basename(process.execPath || ""))) {
-      guncellemeDurum.mesaj = "v" + son.surum + " uygulanıyor, uygulama yeniden açılacak…";
-      await new Promise((r) => setTimeout(r, 1200));
-      exeGuncellemesiniUygula(hedef);
+      guncellemeDurum.yuzde = 100;
+      guncellemeDurum.mesaj = "v" + son.surum + " kuruluyor, program yeniden açılacak…";
+      await new Promise((r) => setTimeout(r, 600));
+      await exeGuncellemesiniUygula(hedef);
     } else {
       guncellemeDurum.mesaj = "v" + son.surum + " masaüstü uygulamasına uygulanıyor…";
       exeDosyasiniSessizGuncelle(hedef);
@@ -4184,6 +5200,7 @@ function guncellemeOtomatikKur() {
   if (process.env.VEGA_GUNCELLEME === "0") return;
   guncellemeDurum.durum = "bekliyor";
   guncellemeDurum.mesaj = "Açılışta sürüm kontrol ediliyor…";
+  try { writeFileSync(join(kurulumKok(), "surum.txt"), UYGULAMA_SURUM, "utf8"); } catch { /* sürüm dosyası yazılamadı */ }
   const ilk = setTimeout(() => {
     guncellemeKontrolEt(true).catch((e) => guncellemeLogYaz("oto: " + (e.message || e)));
   }, 400);
@@ -5076,6 +6093,287 @@ WHERE IND = ${stok} AND RESIM IS NOT NULL AND DATALENGTH(RESIM) > 20;
 `);
 }
 
+const LISANS_ADRESLERI = [
+  { url: "http://192.168.0.99:3852/api/kurulum", sure: 2500 },
+  { url: "http://DESKTOP-SEBS589:3852/api/kurulum", sure: 2500 },
+  { url: "https://lisans.expertbilisim.com.tr/index.php?api=kurulum", sure: 8000 },
+  { url: "http://lisans.expertbilisim.com.tr/index.php?api=kurulum", sure: 8000 },
+];
+const LISANS_SERBEST = new Set([
+  "/api/pencere",
+  "/api/lisans",
+  "/api/lisans-dosya",
+  "/api/baglanti",
+  "/api/guncelleme",
+  "/api/giris-kullanicilar",
+  "/api/giris-onbilgi",
+  "/api/firmalar",
+  "/api/donemler",
+  "/api/subeler",
+  "/api/kullanicilar",
+]);
+
+function lisansDosyaYolu() {
+  return join(kurulumKok(), "lisans.json");
+}
+
+function lisansMakineId() {
+  let ad = "pc";
+  let kullanici = "kullanici";
+  try { ad = hostname() || ad; } catch { /* ad yok */ }
+  try { kullanici = userInfo().username || kullanici; } catch { /* kullanıcı yok */ }
+  return createHash("sha256").update(ad + "\n" + kullanici + "\n" + "vega-raporlama-v1").digest("hex").slice(0, 32);
+}
+
+function lisansImza(kayit) {
+  return createHash("sha256")
+    .update([kayit.id, kayit.kurulum, kayit.bitis, kayit.demo ? "1" : "0", "vega-raporlama-lisans-v1"].join("|"))
+    .digest("hex");
+}
+
+function lisansYerelYeni() {
+  const simdi = new Date();
+  const kayit = {
+    id: lisansMakineId(),
+    kurulum: simdi.toISOString(),
+    bitis: new Date(simdi.getTime() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+    demo: true,
+    sunucu: false,
+  };
+  kayit.imza = lisansImza(kayit);
+  return kayit;
+}
+
+function lisansOku() {
+  try {
+    const veri = JSON.parse(readFileSync(lisansDosyaYolu(), "utf8"));
+    if (!veri || typeof veri.id !== "string" || !veri.id) return null;
+    if (veri.imza !== lisansImza(veri)) {
+      veri.bitis = new Date(0).toISOString();
+      veri.demo = true;
+      veri.bozuk = true;
+    }
+    return veri;
+  } catch {
+    return null;
+  }
+}
+
+function lisansYaz(kayit) {
+  const kopya = { ...kayit };
+  delete kopya.bozuk;
+  delete kopya.gecerli;
+  delete kopya.kalanGun;
+  delete kopya.bitisYazi;
+  delete kopya.mesaj;
+  kopya.imza = lisansImza(kopya);
+  const yol = lisansDosyaYolu();
+  mkdirSync(dirname(yol), { recursive: true });
+  writeFileSync(yol, JSON.stringify(kopya, null, 2));
+  return kopya;
+}
+
+function lisansDosyayiHazirla() {
+  if (!lisansOku()) lisansYaz(lisansYerelYeni());
+}
+
+function lisansDosyadanUygula(icerik) {
+  let gelen;
+  try {
+    gelen = JSON.parse(String(icerik || ""));
+  } catch {
+    throw Object.assign(new Error("Lisans dosyası okunamadı."), { status: 400 });
+  }
+  const id = String(gelen.id || "").toLowerCase();
+  const kurulum = String(gelen.kurulum || "");
+  const bitis = String(gelen.bitis || "");
+  const demo = gelen.demo === true;
+  if (!/^[a-f0-9]{32}$/.test(id) || !kurulum || !bitis) {
+    throw Object.assign(new Error("Lisans dosyası geçersiz."), { status: 400 });
+  }
+  const imzaKayit = { id, kurulum, bitis, demo };
+  if (gelen.imza !== lisansImza(imzaKayit)) {
+    throw Object.assign(new Error("Lisans dosyası geçersiz."), { status: 400 });
+  }
+  const bitisMs = new Date(bitis).getTime();
+  if (!Number.isFinite(bitisMs)) {
+    throw Object.assign(new Error("Lisans dosyasındaki tarih geçersiz."), { status: 400 });
+  }
+  const yerel = lisansOku() || lisansYerelYeni();
+  if (id !== yerel.id && id !== lisansMakineId()) {
+    throw Object.assign(new Error("Bu lisans dosyası bu bilgisayar için değil."), { status: 400 });
+  }
+  yerel.id = id;
+  yerel.kurulum = kurulum;
+  yerel.bitis = new Date(bitisMs).toISOString();
+  yerel.demo = demo;
+  yerel.kaynak = "dosya";
+  yerel.sunucu = false;
+  if (gelen.firmaAd) yerel.firmaAd = lisansMetin(gelen.firmaAd, 160);
+  lisansYaz(yerel);
+  return lisansDurum(lisansOku());
+}
+
+function lisansTarihYazi(iso) {
+  const tarih = new Date(iso);
+  if (Number.isNaN(tarih.getTime())) return "";
+  const gun = String(tarih.getDate()).padStart(2, "0");
+  const ay = String(tarih.getMonth() + 1).padStart(2, "0");
+  return gun + "." + ay + "." + tarih.getFullYear();
+}
+
+function lisansDurum(kayit) {
+  if (!kayit || !kayit.bitis) {
+    return { gecerli: true, demo: true, kalanGun: 15, bitis: "", bitisYazi: "", mesaj: "Deneme süresi hazırlanıyor.", sunucu: false };
+  }
+  const bitisMs = new Date(kayit.bitis).getTime();
+  const gecerli = Number.isFinite(bitisMs) && bitisMs > Date.now();
+  const kalanGun = gecerli ? Math.max(1, Math.ceil((bitisMs - Date.now()) / 86400000)) : 0;
+  const bitisYazi = lisansTarihYazi(kayit.bitis);
+  let mesaj;
+  if (!gecerli) {
+    mesaj = kayit.demo
+      ? "Deneme süreniz doldu. Süreyi uzatmak için Expert Bilişim ile görüşün."
+      : "Lisans süresi doldu. Süreyi uzatmak için Expert Bilişim ile görüşün.";
+  } else if (kayit.demo) {
+    mesaj = "Deneme sürümü: " + kalanGun + " gün kaldı (" + bitisYazi + ")";
+  } else {
+    mesaj = "Lisans: " + bitisYazi + " tarihine kadar";
+  }
+  return {
+    id: kayit.id,
+    demo: kayit.demo !== false,
+    gecerli,
+    kalanGun,
+    bitis: kayit.bitis,
+    bitisYazi,
+    mesaj,
+    sunucu: kayit.sunucu === true,
+    firmaAd: kayit.firmaAd || "",
+  };
+}
+
+function lisansMetin(deger, limit) {
+  return String(deger || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, limit || 200);
+}
+
+function lisansBilgisayar() {
+  try { return lisansMetin(hostname(), 80) || "pc"; } catch { return "pc"; }
+}
+
+function lisansWindowsKullanici() {
+  try { return lisansMetin(userInfo().username, 80) || "kullanici"; } catch { return "kullanici"; }
+}
+
+let lisansKuyruk = Promise.resolve();
+function lisansSirayaAl(islem) {
+  const sonuc = lisansKuyruk.then(islem, islem);
+  lisansKuyruk = sonuc.then(() => {}, () => {});
+  return sonuc;
+}
+
+async function lisansPost(kayit) {
+  const govde = {
+    id: kayit.id,
+    kurulum: kayit.kurulum,
+    bilgisayar: lisansBilgisayar(),
+    windowsKullanici: lisansWindowsKullanici(),
+    surum: UYGULAMA_SURUM,
+    veritabani: lisansMetin(link.database, 80),
+    sqlSunucu: lisansMetin(link.server, 120),
+    firmaAd: lisansMetin(kayit.firmaAd, 160),
+    firmaKod: lisansMetin(kayit.firmaKod, 40),
+    donem: lisansMetin(kayit.donem, 20),
+    vegaKullanici: lisansMetin(kayit.vegaKullanici, 80),
+    telefon: lisansMetin(kayit.telefon, 80),
+    eposta: lisansMetin(kayit.eposta, 120),
+    adres: lisansMetin(kayit.adres, 240),
+    yetkili: lisansMetin(kayit.yetkili, 80),
+    vergiNo: lisansMetin(kayit.vergiNo, 20),
+    vergiDaire: lisansMetin(kayit.vergiDaire, 80),
+    web: lisansMetin(kayit.web, 120),
+  };
+  for (const hedef of LISANS_ADRESLERI) {
+    const adres = typeof hedef === "string" ? hedef : hedef.url;
+    const sure = typeof hedef === "string" ? 8000 : (hedef.sure || 8000);
+    try {
+      const yanit = await fetch(adres, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "VegaRaporlama/" + UYGULAMA_SURUM,
+        },
+        body: JSON.stringify(govde),
+        signal: AbortSignal.timeout(sure),
+      });
+      const ham = await yanit.text();
+      const json = JSON.parse(ham);
+      if (yanit.ok && json && json.ok && json.bitis) return json;
+    } catch {
+      /* sıradaki adres */
+    }
+  }
+  return null;
+}
+
+function lisansSunucuyaGonder(ek) {
+  return lisansSirayaAl(async () => {
+    let kayit = lisansOku() || lisansYerelYeni();
+    const alanlar = {
+      firmaAd: 160, firmaKod: 40, donem: 20, vegaKullanici: 80,
+      telefon: 80, eposta: 120, adres: 240,
+      yetkili: 80, vergiNo: 20, vergiDaire: 80, web: 120,
+    };
+    if (ek) {
+      for (const [alan, limit] of Object.entries(alanlar)) {
+        if (ek[alan]) kayit[alan] = lisansMetin(ek[alan], limit);
+      }
+    }
+    const yanit = await lisansPost(kayit);
+    if (yanit) {
+      const sunucuMs = new Date(yanit.bitis).getTime();
+      const yerelMs = new Date(kayit.bitis).getTime();
+      const dosyaUzun = kayit.kaynak === "dosya" && Number.isFinite(yerelMs) && Number.isFinite(sunucuMs) && sunucuMs < yerelMs;
+      if (!dosyaUzun) {
+        kayit.bitis = yanit.bitis;
+        kayit.demo = yanit.demo !== false;
+        if (yanit.demo === false) kayit.kaynak = "sunucu";
+      }
+      kayit.sunucu = true;
+      kayit.sonSenkron = new Date().toISOString();
+      delete kayit.bozuk;
+    }
+    lisansYaz(kayit);
+    return lisansDurum(lisansOku());
+  });
+}
+
+async function lisansFirmaBildir(firmaNo, donemNo, vegaKullanici) {
+  let firmaKayit = null;
+  try {
+    firmaKayit = (await firmalariGetir()).find((item) => item.no === firmaNo) || null;
+  } catch { /* firma adı sonra gider */ }
+  let donemYazi = String(donemNo || "");
+  try {
+    const donem = (await donemleriGetir(firmaNo)).find((item) => item.no === donemNo);
+    if (donem?.yil) donemYazi = String(donem.yil);
+  } catch { /* dönem no yeter */ }
+  return lisansSunucuyaGonder({
+    firmaAd: firmaKayit?.unvan || firmaKayit?.ad || firmaKayit?.kisaAd || "",
+    firmaKod: firmaKayit?.kod || String(firmaNo || ""),
+    donem: donemYazi,
+    vegaKullanici,
+    telefon: firmaKayit?.telefon || "",
+    eposta: firmaKayit?.eposta || "",
+    adres: firmaKayit?.adres || "",
+    yetkili: firmaKayit?.yetkili || "",
+    vergiNo: firmaKayit?.vergiNo || "",
+    vergiDaire: firmaKayit?.vergiDaire || "",
+    web: firmaKayit?.web || "",
+  });
+}
+
 function teklifResimGonder(res, yol, buf) {
   const govde = buf || (yol ? readFileSync(yol) : null);
   const tur = resimTuru(govde);
@@ -5091,6 +6389,37 @@ function teklifResimGonder(res, yol, buf) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   try {
+    if (req.method === "GET" && url.pathname === "/api/lisans") {
+      let durum;
+      if (url.searchParams.get("taze") === "1") {
+        const user = oturum(req);
+        durum = user
+          ? await lisansFirmaBildir(user.firma, user.donem, user.kullanici)
+          : await lisansSunucuyaGonder();
+      } else durum = lisansDurum(lisansOku());
+      gonder(res, 200, durum);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/lisans-dosya") {
+      const body = await okuGovde(req);
+      try {
+        gonder(res, 200, lisansDosyadanUygula(body.icerik));
+      } catch (error) {
+        gonder(res, error.status || 400, { error: error.message || "Lisans dosyası uygulanamadı." });
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/") && !LISANS_SERBEST.has(url.pathname) && url.pathname !== "/api/giris") {
+      const kayit = lisansOku();
+      const durum = lisansDurum(kayit);
+      if (kayit && !durum.gecerli) {
+        gonder(res, 403, { error: durum.mesaj, lisans: true });
+        return;
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(sayfaOku());
@@ -5123,6 +6452,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/giris-kullanicilar") {
+      if (!UDL || !existsSync(UDL)) return gonder(res, 200, { kullanicilar: [] });
       gonder(res, 200, { kullanicilar: await kullanicilariGetir() });
       return;
     }
@@ -5131,6 +6461,14 @@ const server = createServer(async (req, res) => {
       const tercihFirma = tamSayi(url.searchParams.get("firma"));
       const onbilgi = await girisOnbilgiGetir(tercihFirma);
       gonder(res, 200, onbilgi);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/udl-sec") {
+      if (!yerelIstek(req)) return gonder(res, 403, { error: "Bağlantı dosyası yalnızca bu bilgisayardan seçilir." });
+      const yol = await udlDosyaSec();
+      if (!yol) return gonder(res, 200, { ok: false, iptal: true, mesaj: "", ...baglantiOzet() });
+      gonder(res, 200, await udlSinama(yol));
       return;
     }
 
@@ -5280,6 +6618,11 @@ FOR JSON PATH;
       const donem = tamSayi(body.donem);
       if (!kullanici) return gonder(res, 400, { error: "Kullanıcı seçin." });
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const lisansOnce = lisansDurum(lisansOku());
+      if (lisansOku() && !lisansOnce.gecerli) {
+        const taze = await lisansSunucuyaGonder();
+        if (!taze.gecerli) return gonder(res, 403, { error: taze.mesaj, lisans: true });
+      }
       const rows = await query(`
 SET NOCOUNT ON;
 SELECT TOP 1
@@ -5300,6 +6643,7 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
       const token = randomBytes(24).toString("hex");
       oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem });
       googleBaglamYaz({ firma, donem });
+      lisansFirmaBildir(firma, donem, user.kullanici).catch(() => {});
       gonder(res, 200, {
         token,
         kullanici: user.kullanici,
@@ -5352,7 +6696,7 @@ ${parcalar.join("\nUNION ALL\n")};
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/api/satis-analiz") {
+    if (req.method === "GET" && (url.pathname === "/api/satis-analiz" || url.pathname === "/api/alis-analiz")) {
       if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
       const firma = tamSayi(url.searchParams.get("firma"));
       const donem = tamSayi(url.searchParams.get("donem"));
@@ -5383,29 +6727,64 @@ ${parcalar.join("\nUNION ALL\n")};
         const deger = metin(url.searchParams.get("ok" + no), 80).trim();
         if (deger) ozelFiltre.push(`AND RTRIM(ISNULL(s.KOD${no}, N'')) = N'${deger}'`);
       }
+      const depoNo = tamSayi(url.searchParams.get("depo"));
+      const depoSql = new Map();
+      if (depoNo) {
+        for (const kaynak of hareketKaynaklari) {
+          const kolon = await kolonKumesi(kaynak.tablo);
+          depoSql.set(kaynak.tablo, kolon.has("DEPO") ? `AND ISNULL(h.DEPO, 0) = ${depoNo}` : "");
+        }
+      }
+      const depoIfade = (kaynak) => depoSql.get(kaynak.tablo) || "";
+      let depolar = [];
+      const depoTablo = firmaTablo(firma, "TBLDEPOLAR");
+      if (await nesneVar(depoTablo)) {
+        const depoKolon = await kolonKumesi(depoTablo);
+        const adAlan = depoKolon.has("DEPOADI") ? "DEPOADI" : depoKolon.has("DEPOKODU") ? "DEPOKODU" : "CAST(IND AS nvarchar(20))";
+        const sil = depoKolon.has("DELETED") ? "WHERE ISNULL(DELETED, 0) = 0" : "";
+        const depoSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(IND AS varchar(12)),
+  REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(${adAlan}, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
+FROM ${depoTablo}
+${sil}
+ORDER BY 2, IND;
+`);
+        depolar = depoSatir.map((line) => {
+          const [no, ad] = line.split("|").map((part) => part.trim());
+          return { no: Number(no) || 0, ad: ad || String(no) };
+        }).filter((depo) => depo.no);
+      }
       const like = q ? `%${q}%` : "";
       const arama = !like
         ? ""
         : satir === "stok"
           ? `AND (s.STOKKODU COLLATE Latin1_General_CI_AI LIKE N'${like}' OR s.MALINCINSI COLLATE Latin1_General_CI_AI LIKE N'${like}')`
           : `AND (ISNULL(c.FIRMAKODU, N'') COLLATE Latin1_General_CI_AI LIKE N'${like}' OR ISNULL(c.FIRMAADI, N'') COLLATE Latin1_General_CI_AI LIKE N'${like}')`;
-      const miktarIfade = `SUM(CASE WHEN h.IZAHAT IN (23, 87, 102) THEN -ISNULL(h.CIKAN, 0) ELSE ISNULL(h.CIKAN, 0) END)`;
-      const satisMiktarIfade = `SUM(CASE WHEN h.IZAHAT IN (21, 33, 85, 89) THEN ISNULL(h.CIKAN, 0) ELSE 0 END)`;
-      const iadeMiktarIfade = `SUM(CASE WHEN h.IZAHAT IN (23, 87, 102) THEN ISNULL(h.CIKAN, 0) ELSE 0 END)`;
-      const satisIfade = `SUM(CASE WHEN h.IZAHAT IN (21, 33, 85, 89) THEN ISNULL(h.TUTAR, 0) ELSE 0 END)`;
-      const iadeIfade = `SUM(CASE WHEN h.IZAHAT IN (23, 87, 102) THEN ISNULL(h.TUTAR, 0) ELSE 0 END)`;
+      const alisMi = url.pathname === "/api/alis-analiz";
+      const normalIzahat = alisMi ? "20, 32, 86" : "21, 33, 85, 89";
+      const iadeIzahat = alisMi ? "22, 88" : "23, 87, 102";
+      const tumIzahat = alisMi ? "20, 22, 32, 86, 88" : "21, 23, 33, 85, 87, 89, 102";
+      const miktarAlan = alisMi ? "GIREN" : "CIKAN";
+      const miktarIfade = `SUM(CASE WHEN h.IZAHAT IN (${iadeIzahat}) THEN -ISNULL(h.CIKAN, 0) ELSE ISNULL(h.${miktarAlan}, 0) END)`;
+      const satisMiktarIfade = `SUM(CASE WHEN h.IZAHAT IN (${normalIzahat}) THEN ISNULL(h.${miktarAlan}, 0) ELSE 0 END)`;
+      const iadeMiktarIfade = `SUM(CASE WHEN h.IZAHAT IN (${iadeIzahat}) THEN ISNULL(h.CIKAN, 0) ELSE 0 END)`;
+      const satisIfade = `SUM(CASE WHEN h.IZAHAT IN (${normalIzahat}) THEN ISNULL(h.TUTAR, 0) ELSE 0 END)`;
+      const iadeIfade = `SUM(CASE WHEN h.IZAHAT IN (${iadeIzahat}) THEN ISNULL(h.TUTAR, 0) ELSE 0 END)`;
       const netIfade = `(${satisIfade} - ${iadeIfade})`;
       const olcu = String(url.searchParams.get("olcu") || "tutar").toLowerCase() === "miktar" ? "miktar" : "tutar";
       const ozetSatisIfade = olcu === "miktar" ? satisMiktarIfade : satisIfade;
       const ozetIadeIfade = olcu === "miktar" ? iadeMiktarIfade : iadeIfade;
       const ozetNetIfade = olcu === "miktar" ? miktarIfade : netIfade;
       if (String(url.searchParams.get("dokum") || "") === "1") {
-        const ortakWhere = `
+        const ortakWhere = (kaynak) => `
 WHERE ISNULL(s.DELETED, 0) = 0
-  AND h.IZAHAT IN (21, 23, 33, 85, 87, 89, 102)
+  AND h.IZAHAT IN (${tumIzahat})
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
   ${arama}
+  ${depoIfade(kaynak)}
   ${ozelFiltre.join("\n  ")}`;
         const ozetSatir = await satisSorguBirlestir(hareketKaynaklari, (kaynak) => `
 SET NOCOUNT ON;
@@ -5417,7 +6796,7 @@ SELECT
 FROM ${kaynak.tablo} h
 JOIN ${kaynak.stok} s ON s.IND = h.STOKNO
 LEFT JOIN ${kaynak.cari} c ON c.IND = h.FIRMANO
-${ortakWhere};
+${ortakWhere(kaynak)};
 `);
         let satisYazi = 0;
         let iadeYazi = 0;
@@ -5441,12 +6820,12 @@ SELECT TOP 4000
   REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(s.MALINCINSI, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' '),
   REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(c.FIRMAKODU, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' '),
   REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(c.FIRMAADI, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' '),
-  CAST(CASE WHEN h.IZAHAT IN (23, 87, 102) THEN -ISNULL(h.CIKAN, 0) ELSE ISNULL(h.CIKAN, 0) END AS decimal(18, 2)),
-  CAST(CASE WHEN h.IZAHAT IN (23, 87, 102) THEN -ISNULL(h.TUTAR, 0) ELSE ISNULL(h.TUTAR, 0) END AS decimal(18, 2))
+  CAST(CASE WHEN h.IZAHAT IN (${iadeIzahat}) THEN -ISNULL(h.CIKAN, 0) ELSE ISNULL(h.${miktarAlan}, 0) END AS decimal(18, 2)),
+  CAST(CASE WHEN h.IZAHAT IN (${iadeIzahat}) THEN -ISNULL(h.TUTAR, 0) ELSE ISNULL(h.TUTAR, 0) END AS decimal(18, 2))
 FROM ${kaynak.tablo} h
 JOIN ${kaynak.stok} s ON s.IND = h.STOKNO
 LEFT JOIN ${kaynak.cari} c ON c.IND = h.FIRMANO
-${ortakWhere}
+${ortakWhere(kaynak)}
 ORDER BY h.TARIH, h.IND;
 `);
         const hareketler = hareketSatir.map((line) => {
@@ -5472,6 +6851,7 @@ ORDER BY h.TARIH, h.IND;
           satis: Number(satisYazi) || 0,
           iade: Number(iadeYazi) || 0,
           ciro: Number(ciroYazi) || 0,
+          depolar,
         });
         return;
       }
@@ -5492,10 +6872,11 @@ FROM ${kaynak.tablo} h
 JOIN ${kaynak.stok} s ON s.IND = h.STOKNO
 LEFT JOIN ${kaynak.cari} c ON c.IND = h.FIRMANO
 WHERE ISNULL(s.DELETED, 0) = 0
-  AND h.IZAHAT IN (21, 23, 33, 85, 87, 89, 102)
+  AND h.IZAHAT IN (${tumIzahat})
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
   ${arama}
+  ${depoIfade(kaynak)}
   ${ozelFiltre.join("\n  ")}
 GROUP BY ${kodIfade}, ${adIfade}, ${kolonIfade}
 HAVING ABS(${netIfade}) > 0.004 OR ABS(${miktarIfade}) > 0.004 OR ABS(${satisIfade}) > 0.004 OR ABS(${iadeIfade}) > 0.004 OR ABS(${satisMiktarIfade}) > 0.004 OR ABS(${iadeMiktarIfade}) > 0.004;
@@ -5611,6 +6992,7 @@ HAVING ABS(${netIfade}) > 0.004 OR ABS(${miktarIfade}) > 0.004 OR ABS(${satisIfa
         kolon,
         olcu,
         adet: sirali.length,
+        depolar,
       });
       return;
     }
@@ -5771,7 +7153,16 @@ ORDER BY ${zamanSira};
         .filter((no) => Number.isInteger(no) && no >= 0 && no <= 1000);
       const hareket = donemTablo(firma, donem, "TBLSTOKHAREKETLERI");
       const stok = firmaTablo(firma, "TBLSTOKLAR");
-      if (!await nesneVar(hareket) || !await nesneVar(stok)) return gonder(res, 200, { items: [], gun, hedef, tipler: [] });
+      if (!await nesneVar(hareket) || !await nesneVar(stok)) return gonder(res, 200, { items: [], gun, hedef, tipler: [], depolar: [] });
+      const hareketKolon = await kolonKumesi(hareket);
+      const stokKolon = await kolonKumesi(stok);
+      const depoNo = tamSayi(url.searchParams.get("depo"));
+      const depoSql = depoNo && hareketKolon.has("DEPO") ? `AND ISNULL(h.DEPO, 0) = ${depoNo}` : "";
+      const ozelFiltre = [];
+      for (let no = 1; no <= 10; no += 1) {
+        const deger = metin(url.searchParams.get("ok" + no), 80).trim();
+        if (deger && stokKolon.has("KOD" + no)) ozelFiltre.push(`AND RTRIM(ISNULL(s.KOD${no}, N'')) = N'${deger}'`);
+      }
       const arama = like
         ? `AND (s.STOKKODU COLLATE Latin1_General_CI_AI LIKE N'${like}' OR s.MALINCINSI COLLATE Latin1_General_CI_AI LIKE N'${like}')`
         : "";
@@ -5782,6 +7173,7 @@ WITH env AS (
   SELECT h.STOKNO, SUM(ISNULL(h.GIREN, 0) - ISNULL(h.CIKAN, 0)) AS miktar
   FROM ${hareket} h
   WHERE h.TARIH < DATEADD(day, 1, ${bit})
+    ${depoSql}
   GROUP BY h.STOKNO
 ),
 satis AS (
@@ -5795,6 +7187,7 @@ satis AS (
   WHERE h.IZAHAT IN (21, 23, 33, 85, 87, 89, 102)
     AND h.TARIH >= ${bas}
     AND h.TARIH < DATEADD(day, 1, ${bit})
+    ${depoSql}
   GROUP BY h.STOKNO
 )
 SELECT
@@ -5813,6 +7206,7 @@ WHERE ISNULL(s.DELETED, 0) = 0
   AND ((ISNULL(t.miktar, 0) / ${gun}.0) * ${hedef}) - ISNULL(e.miktar, 0) > 0.004
   ${arama}
   ${tipFiltre}
+  ${ozelFiltre.join("\n  ")}
 ORDER BY
   CASE WHEN ISNULL(t.miktar, 0) > 0 THEN ISNULL(e.miktar, 0) / (ISNULL(t.miktar, 0) / ${gun}.0) ELSE 0 END,
   ((ISNULL(t.miktar, 0) / ${gun}.0) * ${hedef}) - ISNULL(e.miktar, 0) DESC;
@@ -5846,7 +7240,201 @@ ORDER BY ISNULL(STOKTIPI, 0);
           });
         }
       } catch { /* tip adları yoksa varsayılan liste kalır */ }
-      gonder(res, 200, { items, gun, hedef, tipler: tipListe });
+      let depolar = [];
+      const depoTablo = firmaTablo(firma, "TBLDEPOLAR");
+      if (await nesneVar(depoTablo)) {
+        const depoKolon = await kolonKumesi(depoTablo);
+        const adAlan = depoKolon.has("DEPOADI") ? "DEPOADI" : depoKolon.has("DEPOKODU") ? "DEPOKODU" : "CAST(IND AS nvarchar(20))";
+        const sil = depoKolon.has("DELETED") ? "WHERE ISNULL(DELETED, 0) = 0" : "";
+        const depoSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(IND AS varchar(12)),
+  REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(${adAlan}, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
+FROM ${depoTablo}
+${sil}
+ORDER BY 2, IND;
+`);
+        depolar = depoSatir.map((line) => {
+          const [no, ad] = line.split("|").map((part) => part.trim());
+          return { no: Number(no) || 0, ad: ad || String(no) };
+        }).filter((depo) => depo.no);
+      }
+      gonder(res, 200, { items, gun, hedef, tipler: tipListe, depolar });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/siparisler") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const firma = tamSayi(url.searchParams.get("firma"));
+      const donem = tamSayi(url.searchParams.get("donem"));
+      const yon = url.searchParams.get("yon") === "verilen" ? "verilen" : "alinan";
+      const durumHam = String(url.searchParams.get("durum") || "acik");
+      const durum = ["acik", "kapali", "iptal", "tumu"].includes(durumHam) ? durumHam : "acik";
+      const bas = sqlTarihIfade(url.searchParams.get("bas"));
+      const bit = sqlTarihIfade(url.searchParams.get("bit"));
+      if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const kok = yon === "verilen" ? "TBLVERSIP" : "TBLALSIP";
+      const baslik = donemTablo(firma, donem, kok + "BASLIK");
+      const hareket = donemTablo(firma, donem, kok + "HAREKET");
+      const cari = firmaTablo(firma, "TBLCARI");
+      if (!await nesneVar(baslik) || !await nesneVar(hareket)) return gonder(res, 200, { satirlar: [] });
+      const cariVar = await nesneVar(cari);
+      const q = ara(url.searchParams.get("q"));
+      const like = q ? `%${q}%` : "";
+      const tarihSql = [
+        bas ? `AND b.TARIH >= ${bas}` : "",
+        bit ? `AND b.TARIH < DATEADD(day, 1, ${bit})` : "",
+      ].join(" ");
+      const durumSql = durum === "iptal"
+        ? "AND ISNULL(b.IPTAL, 0) = 1"
+        : durum === "kapali"
+          ? "AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) <> 0"
+          : durum === "tumu"
+            ? ""
+            : "AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) = 0";
+      const parca = [
+        "b.BELGENO COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
+        "ISNULL(h.STOKKODU, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
+        "ISNULL(h.MALINCINSI, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
+        "ISNULL(b.FIRMAADI, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
+      ];
+      if (cariVar) {
+        parca.push("ISNULL(c.FIRMAKODU, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'");
+        parca.push("ISNULL(c.FIRMAADI, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'");
+      }
+      const arama = like ? `AND (${parca.join(" OR ")})` : "";
+      const yazi = (ifade) => `REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(${ifade}, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
+      const sayi = (ifade) => `REPLACE(CONVERT(varchar(40), CAST(ISNULL(${ifade}, 0) AS decimal(18, 4))), N',', N'.')`;
+      const pbSql = `CASE
+        WHEN UNICODE(LEFT(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI))), 1)) = 8364
+          OR UPPER(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI)))) IN (N'EUR', N'EURO', N'AVRO') THEN N'EUR'
+        WHEN UNICODE(LEFT(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI))), 1)) = 36
+          OR UPPER(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI)))) IN (N'USD', N'DOLAR') THEN N'USD'
+        WHEN UNICODE(LEFT(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI))), 1)) IN (163, 8353)
+          OR UPPER(LTRIM(RTRIM(ISNULL(h.PARABIRIMI, b.PARABIRIMI)))) IN (N'GBP', N'STERLIN') THEN N'GBP'
+        ELSE N'TL'
+      END`;
+      const firmaKod = cariVar ? yazi("c.FIRMAKODU") : "N''";
+      const firmaAd = cariVar
+        ? yazi("COALESCE(NULLIF(LTRIM(RTRIM(c.FIRMAADI)), N''), b.FIRMAADI, N'')")
+        : yazi("b.FIRMAADI");
+      const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(b.IND AS varchar(12)),
+  ${yazi("b.BELGENO")},
+  ISNULL(CONVERT(varchar(10), b.TARIH, 23), N''),
+  ISNULL(CONVERT(varchar(10), b.TESLIMTARIHI, 23), N''),
+  CAST(ISNULL(b.FIRMANO, 0) AS varchar(12)),
+  ${firmaKod},
+  ${firmaAd},
+  ${yazi("h.STOKKODU")},
+  ${yazi("h.MALINCINSI")},
+  ${yazi("h.BIRIM")},
+  ${sayi("h.MIKTAR")},
+  ${sayi("h.SEVKEDILENMIKTAR")},
+  ${sayi("h.GERCEKTOPLAM")},
+  ${pbSql}
+FROM ${baslik} b
+JOIN ${hareket} h ON h.EVRAKNO = b.IND
+${cariVar ? `LEFT JOIN ${cari} c ON c.IND = b.FIRMANO` : ""}
+WHERE 1 = 1
+  ${tarihSql}
+  ${durumSql}
+  ${arama}
+ORDER BY b.TARIH, b.BELGENO, h.SATIRNO, h.IND;
+`);
+      const satirlar = lines.map((line) => {
+        const p = line.split("|");
+        const hucre = (index) => (p[index] || "").trim();
+        const sayiOku = (index) => {
+          const ham = hucre(index);
+          if (ham.includes(",") && ham.includes(".")) return Number(ham.replace(/\./g, "").replace(",", ".")) || 0;
+          return Number(ham.replace(",", ".")) || 0;
+        };
+        const miktar = sayiOku(10);
+        const sevk = sayiOku(11);
+        return {
+          belgeInd: Number(hucre(0)) || 0,
+          belgeNo: hucre(1),
+          tarih: hucre(2),
+          teslim: hucre(3),
+          firmaNo: Number(hucre(4)) || 0,
+          firmaKod: hucre(5),
+          firmaAd: hucre(6),
+          stokKod: hucre(7),
+          stokAd: hucre(8),
+          birim: hucre(9),
+          miktar,
+          sevk,
+          kalan: Math.max(0, miktar - sevk),
+          tutar: sayiOku(12),
+          pb: hucre(13) || "TL",
+        };
+      });
+      gonder(res, 200, { satirlar });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/siparis-iptal") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const body = await okuGovde(req);
+      const firma = tamSayi(body.firma);
+      const donem = tamSayi(body.donem);
+      const ind = Number(body.ind);
+      const yon = body.yon === "verilen" ? "verilen" : "alinan";
+      if (!firma || !donem || !Number.isInteger(ind) || ind < 1 || ind > 2147483647) {
+        return gonder(res, 400, { error: "Sipariş seçin." });
+      }
+      const kok = yon === "verilen" ? "TBLVERSIP" : "TBLALSIP";
+      const baslik = donemTablo(firma, donem, kok + "BASLIK");
+      const hareket = donemTablo(firma, donem, kok + "HAREKET");
+      if (!await nesneVar(baslik) || !await nesneVar(hareket)) return gonder(res, 400, { error: "Sipariş tablosu yok." });
+      const sonuc = await queryLines(`
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+BEGIN TRY
+  BEGIN TRAN;
+  DECLARE @ind int;
+  SET @ind = ${ind};
+  IF NOT EXISTS (SELECT 1 FROM ${baslik} WITH (UPDLOCK, HOLDLOCK) WHERE IND = @ind)
+  BEGIN
+    ROLLBACK;
+    SELECT N'hata|Sipariş bulunamadı';
+    RETURN;
+  END
+  IF EXISTS (SELECT 1 FROM ${baslik} WHERE IND = @ind AND ISNULL(IPTAL, 0) = 1)
+  BEGIN
+    ROLLBACK;
+    SELECT N'hata|Sipariş zaten iptal';
+    RETURN;
+  END
+  IF EXISTS (
+    SELECT 1 FROM ${hareket}
+    WHERE EVRAKNO = @ind AND ISNULL(SEVKEDILENMIKTAR, 0) > 0.001
+  )
+  BEGIN
+    ROLLBACK;
+    SELECT N'hata|Sevk edilmiş sipariş iptal edilemez';
+    RETURN;
+  END
+  UPDATE ${baslik}
+  SET IPTAL = 1, LADATE = GETDATE()
+  WHERE IND = @ind AND ISNULL(IPTAL, 0) = 0;
+  COMMIT;
+  SELECT N'ok';
+END TRY
+BEGIN CATCH
+  IF @@TRANCOUNT > 0 ROLLBACK;
+  SELECT N'hata|' + REPLACE(REPLACE(ERROR_MESSAGE(), N'|', N'/'), CHAR(13), N' ');
+END CATCH;
+`);
+      const parca = (sonuc[0] || "").split("|");
+      if ((parca[0] || "").trim() !== "ok") {
+        return gonder(res, 400, { error: (parca.slice(1).join("|") || "Sipariş iptal edilemedi.").trim() });
+      }
+      gonder(res, 200, { ok: true });
       return;
     }
 
@@ -5866,6 +7454,10 @@ ORDER BY ISNULL(STOKTIPI, 0);
         if (deger) ozelFiltre.push(`AND s.KOD${no} = N'${deger}'`);
       }
       const stokFiltre = String(url.searchParams.get("stok") || "mevcut").trim().toLowerCase();
+      const tipler = String(url.searchParams.get("tip") || "")
+        .split(",")
+        .map((parca) => Number(parca.trim()))
+        .filter((no) => Number.isInteger(no) && no >= 0 && no <= 1000);
       const miktarFiltre = stokFiltre === "tumu"
         ? ""
         : stokFiltre === "arti"
@@ -5875,6 +7467,10 @@ ORDER BY ISNULL(STOKTIPI, 0);
             : "AND ABS(ISNULL(e.miktar, 0)) > 0.004";
       const hareket = donemTablo(firma, donem, "TBLSTOKHAREKETLERI");
       const stok = firmaTablo(firma, "TBLSTOKLAR");
+      const stokKolon = await kolonKumesi(stok);
+      const tipFiltre = tipler.length && stokKolon.has("STOKTIPI")
+        ? `AND ISNULL(s.STOKTIPI, 0) IN (${tipler.join(", ")})`
+        : "";
       const arama = like
         ? `AND (s.STOKKODU COLLATE Latin1_General_CI_AI LIKE N'${like}' OR s.MALINCINSI COLLATE Latin1_General_CI_AI LIKE N'${like}')`
         : "";
@@ -5898,6 +7494,7 @@ FROM ${stok} s
 LEFT JOIN env e ON e.STOKNO = s.IND
 WHERE ISNULL(s.DELETED, 0) = 0
   ${miktarFiltre}
+  ${tipFiltre}
   ${arama}
   ${ozelFiltre.join("\n  ")}
 ORDER BY ABS(ISNULL(e.miktar, 0) * ISNULL(s.MALIYET, 0)) DESC, s.STOKKODU;
@@ -5913,10 +7510,57 @@ ORDER BY ABS(ISNULL(e.miktar, 0) * ISNULL(s.MALIYET, 0)) DESC, s.STOKKODU;
           alis: Number(alis),
         };
       });
+      let tipListe = [{ kod: 0, ad: "Emtia" }, { kod: 100, ad: "Seri Numaralı Ticari Mal" }];
+      if (stokKolon.has("STOKTIPI")) {
+        try {
+          const tipSatirlari = await queryLines(`
+SET NOCOUNT ON;
+SELECT CAST(ISNULL(STOKTIPI, 0) AS varchar(8)), dbo.STOKTIPITOSTR(ISNULL(STOKTIPI, 0))
+FROM ${stok}
+WHERE ISNULL(DELETED, 0) = 0
+GROUP BY ISNULL(STOKTIPI, 0)
+ORDER BY ISNULL(STOKTIPI, 0);
+`);
+          if (tipSatirlari.length) {
+            tipListe = tipSatirlari.map((line) => {
+              const [kod, ad] = line.split("|").map((part) => part.trim());
+              return { kod: Number(kod) || 0, ad: ad || String(kod) };
+            });
+          }
+        } catch { /* tip adları yoksa varsayılan liste kalır */ }
+      }
       gonder(res, 200, {
         items,
+        tipler: tipListe,
         miktar: items.reduce((sum, row) => sum + Number(row.miktar || 0), 0),
         deger: items.reduce((sum, row) => sum + Number(row.deger || 0), 0),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/bilanco") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const firma = tamSayi(url.searchParams.get("firma"));
+      const donem = tamSayi(url.searchParams.get("donem"));
+      const bit = sqlTarihIfade(url.searchParams.get("bit"));
+      if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      let hesaplar = null;
+      try { hesaplar = await bilancoMuhasebeHesaplar(firma, donem, bit); } catch { hesaplar = null; }
+      if (hesaplar) {
+        const blok = bilancoBlok(hesaplar);
+        gonder(res, 200, {
+          kaynak: "muhasebe",
+          not: "Muhasebe hesap bakiyelerinden üretildi. Gelir ve gider hesapları dönem net kârı veya zararı olarak özkaynağa alındı.",
+          ...blok,
+        });
+        return;
+      }
+      const isletme = await bilancoIsletmeHesaplar(firma, donem, bit);
+      const blok = bilancoDengele(bilancoBlok(isletme));
+      gonder(res, 200, {
+        kaynak: "isletme",
+        not: "Muhasebe fişi bulunamadı. Kasa, banka, ticari alacak, stok ve ticari borçtan üretildi. Net varlık, iki tarafı denk getiren öz kaynak tutarıdır.",
+        ...blok,
       });
       return;
     }
@@ -5974,6 +7618,10 @@ ORDER BY h.TARIH, h.IND;
       const firma = tamSayi(url.searchParams.get("firma"));
       const donem = tamSayi(url.searchParams.get("donem"));
       const q = ara(url.searchParams.get("q"));
+      const bas = sqlTarihIfade(url.searchParams.get("bas"));
+      const bit = sqlTarihIfade(url.searchParams.get("bit"));
+      const depoNo = tamSayi(url.searchParams.get("depo"));
+      const personelNo = tamSayi(url.searchParams.get("personel"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
       const like = q ? `%${q}%` : "";
       const ozelFiltre = [];
@@ -5984,12 +7632,22 @@ ORDER BY h.TARIH, h.IND;
       const ozelSql = ozelFiltre.join("\n  ");
       const hareket = donemTablo(firma, donem, "TBLSTOKHAREKETLERI");
       const stok = firmaTablo(firma, "TBLSTOKLAR");
+      const hareketKolon = await kolonKumesi(hareket);
+      const tarihSql = [
+        bas ? `AND h.TARIH >= ${bas}` : "",
+        bit ? `AND h.TARIH < DATEADD(day, 1, ${bit})` : "",
+      ].join(" ");
+      const depoSql = depoNo && hareketKolon.has("DEPO") ? `AND ISNULL(h.DEPO, 0) = ${depoNo}` : "";
+      const personelAlan = ["PERSONEL", "PERSONELNO", "PLASIYER", "PLASIYERNO", "SATICI", "SATICINO"].find((ad) => hareketKolon.has(ad));
+      const personelSql = personelNo && personelAlan ? `AND ISNULL(h.${personelAlan}, 0) = ${personelNo}` : "";
       const filtre = like
         ? `AND (s.STOKKODU COLLATE Latin1_General_CI_AI LIKE N'${like}' OR s.MALINCINSI COLLATE Latin1_General_CI_AI LIKE N'${like}')`
         : "";
-      const envanterIfade = like
-        ? "CASE WHEN e.envanter IS NULL THEN ISNULL(s.KALAN, 0) ELSE e.envanter END"
-        : "ISNULL(e.envanter, 0)";
+      const envanterIfade = depoNo
+        ? "ISNULL(e.envanter, 0)"
+        : like
+          ? "CASE WHEN e.envanter IS NULL THEN ISNULL(s.KALAN, 0) ELSE e.envanter END"
+          : "ISNULL(e.envanter, 0)";
       const kaynak = like
         ? `FROM ${stok} s
 LEFT JOIN satis x ON x.STOKNO = s.IND
@@ -6014,12 +7672,17 @@ WITH satis AS (
     SUM(ISNULL(h.TUTAR, 0)) AS tutar
   FROM ${hareket} h
   WHERE h.IZAHAT IN (21, 23, 33)
+    ${tarihSql}
+    ${depoSql}
+    ${personelSql}
   GROUP BY h.STOKNO
 ),
 env AS (
   SELECT h.STOKNO,
     SUM(ISNULL(h.GIREN, 0) - ISNULL(h.CIKAN, 0)) AS envanter
   FROM ${hareket} h
+  WHERE 1 = 1
+    ${depoSql}
   GROUP BY h.STOKNO
 )
 SELECT
@@ -6048,12 +7711,68 @@ ORDER BY s.STOKKODU;
       const tutar = rows.reduce((sum, row) => sum + Number(row.tutar || 0), 0);
       const maliyet = rows.reduce((sum, row) => sum + Number(row.maliyet || 0), 0);
       const kar = rows.reduce((sum, row) => sum + Number(row.kar || 0), 0);
+      let depolar = [];
+      const depoTablo = firmaTablo(firma, "TBLDEPOLAR");
+      if (await nesneVar(depoTablo)) {
+        const depoKolon = await kolonKumesi(depoTablo);
+        const adAlan = depoKolon.has("DEPOADI") ? "DEPOADI" : depoKolon.has("DEPOKODU") ? "DEPOKODU" : "CAST(IND AS nvarchar(20))";
+        const sil = depoKolon.has("DELETED") ? "WHERE ISNULL(DELETED, 0) = 0" : "";
+        const depoSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(IND AS varchar(12)),
+  REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(${adAlan}, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
+FROM ${depoTablo}
+${sil}
+ORDER BY 2, IND;
+`);
+        depolar = depoSatir.map((line) => {
+          const [no, ad] = line.split("|").map((part) => part.trim());
+          return { no: Number(no) || 0, ad: ad || String(no) };
+        }).filter((depo) => depo.no);
+      }
+      let personeller = [];
+      const personelTablo = await nesneVar(["TBLPERSONEL", "TBLPLASIYER", "TBLSATICI"].map((ad) => firmaTablo(firma, ad)));
+      if (personelTablo && personelAlan) {
+        const personelKolon = await kolonKumesi(personelTablo);
+        const adIfade = personelKolon.has("ADSOYAD")
+          ? "ADSOYAD"
+          : personelKolon.has("PERSONELADI")
+            ? "PERSONELADI"
+            : personelKolon.has("ADI") && personelKolon.has("SOYADI")
+              ? "RTRIM(ISNULL(ADI, N'')) + N' ' + RTRIM(ISNULL(SOYADI, N''))"
+              : personelKolon.has("AD") && personelKolon.has("SOYAD")
+                ? "RTRIM(ISNULL(AD, N'')) + N' ' + RTRIM(ISNULL(SOYAD, N''))"
+                : personelKolon.has("ADI")
+                  ? "ADI"
+                  : personelKolon.has("AD")
+                    ? "AD"
+                    : personelKolon.has("KOD")
+                      ? "KOD"
+                      : "CAST(IND AS nvarchar(20))";
+        const sil = personelKolon.has("DELETED") ? "WHERE ISNULL(DELETED, 0) = 0" : "";
+        const personelSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(IND AS varchar(12)),
+  REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(${adIfade}, N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
+FROM ${personelTablo}
+${sil}
+ORDER BY 2, IND;
+`);
+        personeller = personelSatir.map((line) => {
+          const [no, ad] = line.split("|").map((part) => part.trim());
+          return { no: Number(no) || 0, ad: ad || String(no) };
+        }).filter((kisi) => kisi.no);
+      }
       gonder(res, 200, {
         items: rows,
         tutar,
         maliyet,
         kar,
         ortalama: maliyet ? (kar / maliyet) * 100 : 0,
+        depolar,
+        personeller,
       });
       return;
     }
@@ -6275,7 +7994,32 @@ EXEC ${sp} @XAYLIKFAIZ=0, @XRT=${ozet}, @XKALAN=${kalanZorunlu}, @XOZELKOD3=N'${
       const q = ara(url.searchParams.get("q"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
       const like = q ? `%${q}%` : "";
+      const alt = metin(url.searchParams.get("alt"), 80).trim();
       const hareketsiz = url.searchParams.get("hareketsiz") === "1";
+      const altParca = await cariAltHesapKaynak(firma, donem);
+      const altHesaplar = [];
+      if (altParca.length) {
+        const altSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT N'a', REPLACE(REPLACE(REPLACE(ALT, N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
+FROM (
+${altParca.join("\nUNION ALL\n")}
+) x
+GROUP BY ALT
+ORDER BY ALT;
+`);
+        for (const line of altSatir) {
+          const deger = (line.split("|")[1] || "").trim();
+          if (deger && !altHesaplar.includes(deger)) altHesaplar.push(deger);
+        }
+      }
+      const altJoin = alt
+        ? `JOIN (
+            SELECT IZ, IND, ALT FROM (
+              ${altParca.length ? altParca.join("\nUNION ALL\n") : "SELECT CAST(NULL AS int) AS IZ, CAST(NULL AS int) AS IND, CAST(NULL AS nvarchar(80)) AS ALT WHERE 1 = 0"}
+            ) altkaynak
+          ) altf ON altf.IZ = h.IZAHAT AND altf.IND = h.LN AND altf.ALT = N'${alt}'`
+        : "";
       const yazi = (ifade) => `REPLACE(REPLACE(REPLACE(${ifade}, N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
       const arama = (kodAlan, adAlan) => like
         ? `(${kodAlan} COLLATE Latin1_General_CI_AI LIKE N'${like}' OR ${adAlan} COLLATE Latin1_General_CI_AI LIKE N'${like}')`
@@ -6323,6 +8067,7 @@ SELECT
   CAST(SUM(ISNULL(${borc}, 0)) - SUM(ISNULL(${alacak}, 0)) AS decimal(18, 2))
 FROM ${cari} c
 JOIN ${hareket} h ON h.FIRMANO = c.IND
+${altJoin}
 ${filtre}
 GROUP BY ${grup.join(", ")}
 ORDER BY c.FIRMAKODU;
@@ -6338,6 +8083,13 @@ ORDER BY c.FIRMAKODU;
         const bulunan = arama("c.FIRMAKODU", "c.FIRMAADI");
         if (bulunan) kosullar.push(bulunan);
         kosullar.push(...ozelKodlar((no, deger) => kolon.has("KOD" + no) ? `RTRIM(c.KOD${no}) = N'${deger}'` : ""));
+        if (alt) {
+          kosullar.push(`EXISTS (
+            SELECT 1 FROM ${hareket} h
+            ${altJoin}
+            WHERE h.FIRMANO = c.IND
+          )`);
+        }
         const tablolar = await cariHareketTablolari(firma);
         const sonKaynak = tablolar.length
           ? tablolar.map((tablo) => `SELECT FIRMANO, TARIH FROM ${tablo}`).join(" UNION ALL ")
@@ -6360,6 +8112,7 @@ donemOzet AS (
     SUM(ISNULL(${borcAlan}, 0)) AS BORC,
     SUM(ISNULL(${alacakAlan}, 0)) AS ALACAK
   FROM ${hareket} h
+  ${altJoin}
   GROUP BY h.FIRMANO
 )
 SELECT
@@ -6383,7 +8136,7 @@ ORDER BY CASE WHEN s.SON IS NULL THEN 1 ELSE 0 END DESC, DATEDIFF(day, s.SON, GE
       } else {
         let ozetVar = false;
         try { ozetVar = Boolean(await nesneVar(donemTablo(firma, donem, "VARESCARIHAREKETOZET"))); } catch { ozetVar = false; }
-        if (ozetVar) {
+        if (ozetVar && !alt) {
           const ozet = donemTablo(firma, donem, "VARESCARIHAREKETOZET");
           const kosullar = [];
           const bulunan = arama("v.FIRMAKODU", "v.FIRMAADI");
@@ -6417,6 +8170,7 @@ ORDER BY v.FIRMAKODU;
         }
         if (!lines) lines = await cariBakiyesiniHareketten();
       }
+      const notlar = cariNotHaritasi(firma);
       const items = lines.map((line) => {
         const [kod, ad, pb, tip, durum, borc, alacak, bakiye, kart, sonHareket, gun] = line.split("|").map((part) => part.trim());
         const [gunYazi, ayYazi, yilYazi] = String(sonHareket || "").split(".");
@@ -6434,9 +8188,34 @@ ORDER BY v.FIRMAKODU;
           sonHareket: sonHareket && sonHareket !== "-" ? sonHareket : "",
           sonSayi: Number.isFinite(sonSayi) && sonHareket !== "-" ? sonSayi : 0,
           gun: gun === "" || gun == null || gun === "-" ? null : Number(gun),
+          not: cariNotCoz(notlar[kod]).not,
+          odeme: cariNotCoz(notlar[kod]).odeme,
         };
       });
-      gonder(res, 200, { items });
+      gonder(res, 200, { items, altHesaplar });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/cari-not") {
+      const kim = oturum(req);
+      if (!kim) return gonder(res, 401, { error: "Giriş gerekli." });
+      const body = await okuGovde(req);
+      const kod = metin(body.kod, 80).trim();
+      const ad = metin(body.ad, 160).trim();
+      const yazi = String(body.not ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, 1000);
+      const odemeHam = String(body.odeme || "").trim();
+      const odeme = /^\d{4}-\d{2}-\d{2}$/.test(odemeHam) ? odemeHam : "";
+      if (!kod) return gonder(res, 400, { error: "Cari seçin." });
+      const tum = cariNotlariOku();
+      const anahtar = String(kim.firma);
+      const kutu = tum[anahtar] && typeof tum[anahtar] === "object" && !Array.isArray(tum[anahtar]) ? tum[anahtar] : {};
+      const onceki = cariNotCoz(kutu[kod]);
+      const hatirlatma = cariOdemeHatirlat(kim.firma, kod, ad, yazi, odeme, onceki.hatirlatma);
+      if (yazi || odeme) kutu[kod] = { not: yazi, odeme, hatirlatma };
+      else delete kutu[kod];
+      tum[anahtar] = kutu;
+      cariNotlariYaz(tum);
+      gonder(res, 200, { kod, not: yazi, odeme, items: hatirlatmalariOku() });
       return;
     }
 
@@ -8283,6 +10062,31 @@ WHERE ISNULL(Deleted, 0) = 0
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/api/tatiller") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      gonder(res, 200, {
+        sabit: SABIT_TATILLER.map((tatil) => ({
+          ad: tatil.ad,
+          gun: String(tatil.gun).padStart(2, "0") + "." + String(tatil.ay).padStart(2, "0"),
+        })),
+        araliklar: tatilAraliklariOku(),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tatiller") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const body = await okuGovde(req);
+      const gelen = Array.isArray(body.araliklar) ? body.araliklar : null;
+      if (!gelen) return gonder(res, 400, { error: "Tatil listesi gerekli." });
+      if (gelen.length > 40) return gonder(res, 400, { error: "En fazla 40 tatil aralığı yazılabilir." });
+      const bozuk = gelen.some((item) => !tatilAralikTemizle(item));
+      if (bozuk) return gonder(res, 400, { error: "Tarih aralığı geçersiz. En fazla 45 gün olabilir." });
+      const araliklar = tatilAraliklariYaz(gelen);
+      gonder(res, 200, { araliklar });
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/odeme-takvim") {
       if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
       const firma = tamSayi(url.searchParams.get("firma"));
@@ -8310,6 +10114,7 @@ WHERE ISNULL(Deleted, 0) = 0
           tutar: kayit.tutar,
           durum: kayit.durum,
           takas: kayit.takas,
+          vade: kayit.vade || "",
         });
       }
       gonder(res, 200, { ay: ayYazi, gunler });
@@ -8780,9 +10585,13 @@ server.listen(PORT, "0.0.0.0", () => {
       console.log(`Ağdan: http://${ag.address}:${PORT}`);
     }
     console.log(`Veritabanı: ${link.server} / ${link.database}`);
-    if (!existsSync(UDL)) console.warn(`Bağlantı dosyası bulunamadı: ${UDL}`);
+    if (!UDL || !existsSync(UDL)) console.warn("vegacon.udl bulunamadı.");
     console.log(SQLCMD ? "Sorgu aracı: sqlcmd" : "Sorgu aracı: Windows SQL istemcisi");
   }
+  lisansDosyayiHazirla();
+  lisansSunucuyaGonder().catch(() => {});
+  const lisansZaman = setInterval(() => { lisansSunucuyaGonder().catch(() => {}); }, 30 * 60 * 1000);
+  if (lisansZaman.unref) lisansZaman.unref();
   kullanicilariHazir();
   kullanicilariGetir().catch(() => {});
   girisOnbilgiGetir(0).catch(() => {});

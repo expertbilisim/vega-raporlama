@@ -1,5 +1,9 @@
 node_modules/
 dist/sea-prep.blob
+dist/vega-yedek-sea.blob
 dist/*.exe
 whatsapp.json
+yedekleme/google-istemci.json
 whatsapp-oturum/
+lisans-site/gizli.php
+lisans-site/data/*.json
