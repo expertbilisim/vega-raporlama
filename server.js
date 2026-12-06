@@ -4106,26 +4106,17 @@ function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
     "  } while ((Get-Date) -lt $beklenen)",
     "  Start-Sleep -Milliseconds 400",
     "  $klasor = [IO.Path]::GetDirectoryName($hedef)",
-    "  $vbs = Join-Path $klasor 'baslat.vbs'",
-    "  $wscript = Join-Path $env:SystemRoot 'System32\\wscript.exe'",
     "  try {",
-    "    if ((Test-Path -LiteralPath $vbs) -and (Test-Path -LiteralPath $wscript)) {",
-    "      Start-Process -FilePath $wscript -ArgumentList @('//B', $vbs) -WorkingDirectory $klasor",
-    "      Yaz 'acildi vbs'",
-    "      return",
-    "    }",
     "    if (Test-Path -LiteralPath $hedef) {",
-    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor -WindowStyle Hidden",
-    "      Yaz 'acildi exe'",
+    "      # baslat.vbs exe'yi pencere tarzi 0 ile acar. Gizli guncelleme surecinden",
+    "      # cagrilinca pencere hic gorunmez. Dosyanin kendisi normal pencereyle acilir.",
+    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor",
+    "      Yaz ('acildi exe ' + $hedef)",
     "      return",
     "    }",
     "    Yaz 'acilamadi'",
     "  } catch {",
     "    Yaz ('acilamadi ' + $_.Exception.Message)",
-    "    if (Test-Path -LiteralPath $hedef) {",
-    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor",
-    "      Yaz 'acildi exe yedek'",
-    "    }",
     "  }",
     "}",
     "Unblock-File -LiteralPath $yeni -ErrorAction SilentlyContinue",
@@ -4180,8 +4171,9 @@ function guncellemeBetikDene() {
   const sorun = [];
   if (!betik.includes("AYTAÇOĞLU")) sorun.push("Türkçe yol betikte yok");
   if (!betik.includes("function Ac()")) sorun.push("Ac yok");
-  if (!betik.includes("Yaz 'acildi vbs'")) sorun.push("vbs açılışı yok");
-  if (!betik.includes("Yaz 'acildi exe'")) sorun.push("exe açılışı yok");
+  if (betik.includes("//B")) sorun.push("gizli vbs açılışı duruyor");
+  if (!betik.includes("Start-Process -FilePath $hedef -WorkingDirectory $klasor")) sorun.push("exe kendisi açılmıyor");
+  if (!betik.includes("Yaz ('acildi exe ' + $hedef)")) sorun.push("exe açılışı yok");
   if (!betik.includes("function PortBos()")) sorun.push("port bekleme yok");
   if (!betik.includes("$port = 3850")) sorun.push("port numarası yok");
   if (!betik.includes("--app=http://127.0.0.1:")) sorun.push("pencere kapatma yok");
