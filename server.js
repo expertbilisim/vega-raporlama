@@ -2,6 +2,7 @@ const { execFile, execFileSync, spawn } = require("node:child_process");
 const { createHash, randomBytes } = require("node:crypto");
 const { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, unlinkSync, rmSync } = require("node:fs");
 const { createServer } = require("node:http");
+const { createConnection } = require("node:net");
 const { networkInterfaces, tmpdir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -11,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.13";
+const UYGULAMA_SURUM = "1.2.14";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -4015,23 +4016,30 @@ function psTekTirnak(yazi) {
   return "'" + String(yazi || "").replace(/'/g, "''") + "'";
 }
 
-function exeGuncellemesiniUygula(yeniExe) {
-  const hedef = kuruluExeYolu();
-  if (!hedef || !existsSync(hedef)) throw new Error("Kurulu VegaRaporlama.exe bulunamadı.");
-  if (!existsSync(yeniExe)) throw new Error("İndirilen exe yok.");
-  const kok = join(process.env.LOCALAPPDATA || tmpdir(), "Vega Raporlama");
-  const ps1 = join(kok, "guncelle.ps1");
-  const log = join(kok, "guncelleme-log.txt");
-  mkdirSync(kok, { recursive: true });
-  const pid = process.pid;
-  // cmd.exe .cmd dosyasını ANSI okur; kullanıcı adındaki ş/ı yolu bozar ve kopya hiç yazılmaz.
-  // PowerShell UTF-8 (BOM) ile yolu olduğu gibi kullanır, denemeleri loglar.
-  const govde = [
+function guncellemeUygulayiciSecenek() {
+  return { detached: true, windowsHide: true, stdio: "ignore" };
+}
+
+function powershellYolu() {
+  const kok = process.env.SystemRoot || "C:\\Windows";
+  const tam = join(kok, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return existsSync(tam) ? tam : "powershell.exe";
+}
+
+function portCakismaKarar(deneme, baglantiVar) {
+  if (baglantiVar || deneme >= 25) return "pencere";
+  return "yeniden";
+}
+
+function guncellemePsBetik({ hedef, yeniExe, log, pid, port }) {
+  const dinleme = Number(port) || 3850;
+  return [
     "$ErrorActionPreference = 'Continue'",
     `$hedef = ${psTekTirnak(hedef)}`,
     `$yeni = ${psTekTirnak(yeniExe)}`,
     `$log = ${psTekTirnak(log)}`,
-    `$eskiPid = ${pid}`,
+    `$eskiPid = ${Number(pid) || 0}`,
+    `$port = ${dinleme}`,
     "function Yaz([string]$m) {",
     "  $satir = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss') + ' ' + $m",
     "  Add-Content -LiteralPath $log -Value $satir -Encoding UTF8",
@@ -4061,14 +4069,63 @@ function exeGuncellemesiniUygula(yeniExe) {
     "    Start-Sleep -Milliseconds 800",
     "  }",
     "}",
+    "function PortBos() {",
+    "  $client = New-Object System.Net.Sockets.TcpClient",
+    "  try {",
+    "    $iar = $client.BeginConnect('127.0.0.1', $port, $null, $null)",
+    "    $hazir = $iar.AsyncWaitHandle.WaitOne(250, $false)",
+    "    if (-not $hazir) { return $true }",
+    "    try { $client.EndConnect($iar) } catch { return $true }",
+    "    return -not $client.Connected",
+    "  } catch {",
+    "    return $true",
+    "  } finally {",
+    "    $client.Close()",
+    "  }",
+    "}",
+    "function PencereKapat() {",
+    "  try {",
+    "    $iz = '--app=http://127.0.0.1:' + $port",
+    "    foreach ($ad in @('chrome.exe', 'msedge.exe')) {",
+    "      Get-CimInstance Win32_Process -Filter \"Name='$ad'\" | Where-Object {",
+    "        $_.CommandLine -and ($_.CommandLine.Contains($iz) -or $_.CommandLine.Contains('Vega Raporlama\\pencere'))",
+    "      } | ForEach-Object {",
+    "        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue",
+    "      }",
+    "    }",
+    "  } catch {",
+    "    Yaz ('pencere ' + $_.Exception.Message)",
+    "  }",
+    "}",
     "function Ac() {",
+    "  PencereKapat",
+    "  $beklenen = (Get-Date).AddSeconds(12)",
+    "  do {",
+    "    if (PortBos) { break }",
+    "    Start-Sleep -Milliseconds 300",
+    "  } while ((Get-Date) -lt $beklenen)",
+    "  Start-Sleep -Milliseconds 400",
     "  $klasor = [IO.Path]::GetDirectoryName($hedef)",
     "  $vbs = Join-Path $klasor 'baslat.vbs'",
     "  $wscript = Join-Path $env:SystemRoot 'System32\\wscript.exe'",
-    "  if (Test-Path -LiteralPath $vbs) {",
-    "    Start-Process -FilePath $wscript -ArgumentList @('//B', $vbs) -WorkingDirectory $klasor",
-    "  } elseif (Test-Path -LiteralPath $hedef) {",
-    "    Start-Process -FilePath $hedef -WorkingDirectory $klasor",
+    "  try {",
+    "    if ((Test-Path -LiteralPath $vbs) -and (Test-Path -LiteralPath $wscript)) {",
+    "      Start-Process -FilePath $wscript -ArgumentList @('//B', $vbs) -WorkingDirectory $klasor",
+    "      Yaz 'acildi vbs'",
+    "      return",
+    "    }",
+    "    if (Test-Path -LiteralPath $hedef) {",
+    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor -WindowStyle Hidden",
+    "      Yaz 'acildi exe'",
+    "      return",
+    "    }",
+    "    Yaz 'acilamadi'",
+    "  } catch {",
+    "    Yaz ('acilamadi ' + $_.Exception.Message)",
+    "    if (Test-Path -LiteralPath $hedef) {",
+    "      Start-Process -FilePath $hedef -WorkingDirectory $klasor",
+    "      Yaz 'acildi exe yedek'",
+    "    }",
     "  }",
     "}",
     "Unblock-File -LiteralPath $yeni -ErrorAction SilentlyContinue",
@@ -4082,36 +4139,85 @@ function exeGuncellemesiniUygula(yeniExe) {
     "}",
     "Yaz 'kopyalandi'",
     "Unblock-File -LiteralPath $hedef -ErrorAction SilentlyContinue",
-    "Ac",
     "Remove-Item -LiteralPath $yeni -Force -ErrorAction SilentlyContinue",
     "Remove-Item -LiteralPath $eski -Force -ErrorAction SilentlyContinue",
+    "Ac",
     "Yaz 'bitti'",
   ].join("\r\n");
-  const baslatVbs = join(kok, "guncelle-baslat.vbs");
-  writeFileSync(ps1, "\uFEFF" + govde, "utf8");
-  writeFileSync(baslatVbs, [
-    'Set sh = CreateObject("Wscript.Shell")',
-    `sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${ps1.replace(/"/g, '""')}""", 0, False`,
-    "",
-  ].join("\r\n"), "utf8");
-  guncellemeLogYaz("uygulama betigi yazildi: " + hedef);
-  const wscript = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
-  const child = spawn(wscript, ["//B", "//Nologo", baslatVbs], { windowsHide: true, stdio: "ignore" });
-  let kapandi = false;
-  const kapat = () => {
-    if (kapandi) return;
-    kapandi = true;
-    setTimeout(() => process.exit(0), 400);
-  };
-  child.on("error", (error) => {
+}
+
+function guncellemeUygulayiciyiBaslat(ps1) {
+  const child = spawn(powershellYolu(), [
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-WindowStyle", "Hidden",
+    "-File", ps1,
+  ], guncellemeUygulayiciSecenek());
+  child.once("spawn", () => {
+    guncellemeLogYaz("guncelleme betigi basladi");
+    setTimeout(() => process.exit(0), 1500);
+  });
+  child.once("error", (error) => {
     guncellemeLogYaz("baslatici acilamadi: " + (error.message || error));
-    kapat();
+    guncellemeDurum.durum = "hata";
+    guncellemeDurum.mesaj = "Güncelleme indirildi ama uygulama yeniden açılamadı.";
   });
-  child.on("exit", (code) => {
-    guncellemeLogYaz("baslatici ayrildi " + code);
-    kapat();
+  child.unref();
+  return child;
+}
+
+function guncellemeBetikDene() {
+  const yol = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\VegaRaporlama.exe";
+  const yeni = "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\guncelleme\\VegaRaporlama-1.2.14.exe";
+  const betik = guncellemePsBetik({
+    hedef: yol,
+    yeniExe: yeni,
+    log: join(dirname(yol), "guncelleme-log.txt"),
+    pid: 4242,
+    port: 3850,
   });
-  setTimeout(kapat, 8000);
+  const secenek = guncellemeUygulayiciSecenek();
+  const sorun = [];
+  if (!betik.includes("AYTAÇOĞLU")) sorun.push("Türkçe yol betikte yok");
+  if (!betik.includes("function Ac()")) sorun.push("Ac yok");
+  if (!betik.includes("Yaz 'acildi vbs'")) sorun.push("vbs açılışı yok");
+  if (!betik.includes("Yaz 'acildi exe'")) sorun.push("exe açılışı yok");
+  if (!betik.includes("function PortBos()")) sorun.push("port bekleme yok");
+  if (!betik.includes("$port = 3850")) sorun.push("port numarası yok");
+  if (!betik.includes("--app=http://127.0.0.1:")) sorun.push("pencere kapatma yok");
+  if (!betik.includes("Vega Raporlama\\pencere")) sorun.push("pencere profili yok");
+  if (!betik.includes("VegaRaporlama-1.2.14.exe")) sorun.push("indirilen dosya yok");
+  if (betik.includes("guncelle-baslat.vbs")) sorun.push("eski vbs başlatıcı duruyor");
+  if (!betik.includes("\r\nAc\r\nYaz 'bitti'")) sorun.push("kopyadan sonra açılmıyor");
+  if (!secenek.detached) sorun.push("başlatıcı ayrılmıyor");
+  if (secenek.stdio !== "ignore") sorun.push("stdio");
+  if (portCakismaKarar(1, true) !== "pencere") sorun.push("canlı kapı pencere açmalı");
+  if (portCakismaKarar(1, false) !== "yeniden") sorun.push("ölü kapı yeniden denemeli");
+  if (portCakismaKarar(25, false) !== "pencere") sorun.push("son deneme pencere açmalı");
+  if (sorun.length) {
+    console.error(sorun.join("\n"));
+    process.exit(1);
+  }
+  console.log("guncelleme betik tamam");
+  process.exit(0);
+}
+
+function exeGuncellemesiniUygula(yeniExe) {
+  const hedef = kuruluExeYolu();
+  if (!hedef || !existsSync(hedef)) throw new Error("Kurulu VegaRaporlama.exe bulunamadı.");
+  if (!existsSync(yeniExe)) throw new Error("İndirilen exe yok.");
+  const kok = join(process.env.LOCALAPPDATA || tmpdir(), "Vega Raporlama");
+  const ps1 = join(kok, "guncelle.ps1");
+  const log = join(kok, "guncelleme-log.txt");
+  mkdirSync(kok, { recursive: true });
+  // wscript .vbs dosyasını sistem ANSI koduyla okur. Kullanıcı adındaki Ç, Ğ, Ş, İ
+  // yolu bozar; betik hiç çalışmaz. İndirme bitince süreç kapanır, program açılmaz.
+  // Betik UTF-8 BOM ile yazılır ve PowerShell'e yol Unicode argüman olarak verilir.
+  // detached: raporlama süreci kapanınca güncelleme betiği birlikte ölmesin.
+  const govde = guncellemePsBetik({ hedef, yeniExe, log, pid: process.pid, port: PORT });
+  writeFileSync(ps1, "\uFEFF" + govde, "utf8");
+  guncellemeLogYaz("uygulama betigi yazildi: " + hedef);
+  guncellemeUygulayiciyiBaslat(ps1);
 }
 
 async function guncellemeKontrolEt(otomatikUygula = true) {
@@ -8754,14 +8860,44 @@ async function googleArkaPlanSenkronCalistirVeCik() {
   }
 }
 
+function portaBaglanabiliyor() {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port: PORT });
+    let bitti = false;
+    const bitir = (sonuc) => {
+      if (bitti) return;
+      bitti = true;
+      socket.destroy();
+      resolve(sonuc);
+    };
+    socket.setTimeout(800);
+    socket.once("connect", () => bitir(true));
+    socket.once("timeout", () => bitir(false));
+    socket.once("error", () => bitir(false));
+  });
+}
+
 if (process.argv.includes("--google-senkron-arka")) {
   googleArkaPlanSenkronCalistirVeCik();
+} else if (process.argv.includes("--guncelleme-betik-dene")) {
+  guncellemeBetikDene();
 } else {
 server.on("error", (error) => {
   if (error.code === "EADDRINUSE") {
-    // Port doluysa mevcut sunucuya bağlanan pencereyi aç; Edge'in kalkması için kısa bekle.
-    uygulamaPenceresi(`http://127.0.0.1:${PORT}`, false);
-    setTimeout(() => process.exit(0), 2000);
+    const deneme = Number(server.vegaPortDeneme || 0) + 1;
+    server.vegaPortDeneme = deneme;
+    // Güncelleme eski süreci yeni kapatmışken kapı bir an dolu kalır.
+    // Canlı sunucu varsa onun penceresini aç. Yoksa kapı boşalınca yeniden dinle.
+    portaBaglanabiliyor().then((baglantiVar) => {
+      if (portCakismaKarar(deneme, baglantiVar) === "pencere") {
+        uygulamaPenceresi(`http://127.0.0.1:${PORT}`, false);
+        setTimeout(() => process.exit(0), 2000);
+        return;
+      }
+      setTimeout(() => {
+        try { server.listen(PORT, "0.0.0.0"); } catch { /* error olayı yeniden dener */ }
+      }, 400);
+    });
     return;
   }
   if (!paketMi()) console.error(error.message || "Sunucu açılmadı");
