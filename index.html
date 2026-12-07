@@ -1916,6 +1916,7 @@
     .vega-form input, .vega-form select, .vega-form textarea {
       flex: 1; min-width: 0; height: 22px; border: 1px solid #6f8f9c; background: #fff; padding: 1px 4px; font: inherit; font-size: 12px;
     }
+    .vega-form input[type="checkbox"] { flex: none; width: 16px; height: 16px; accent-color: #e7f6f8; }
     .vega-form textarea { height: 52px; resize: none; }
     .vega-form .kisa { width: auto; }
     .vega-form .tarih-alan {
@@ -3652,7 +3653,7 @@
                   </select>
                   <label class="kisa">Kur</label><input id="teklifKur" type="number" min="0" step="0.0001" value="1">
                 </div>
-                <div class="satir"><label>KDV</label><input id="teklifKdvTik" type="checkbox"></div>
+                <div class="satir"><label for="teklifKdvTik">KDV dahil</label><input id="teklifKdvTik" type="checkbox" title="İşaretliyken satırdaki birim fiyat ve tutar KDV dahil gösterilir"></div>
                 <div class="satir"><label>Satış Şekli</label><input id="teklifSatisSekli" value="Peşin"></div>
                 <div class="satir"><label>Açıklama</label><textarea id="teklifAciklama"></textarea></div>
               </section>
@@ -12774,6 +12775,12 @@ ${"<" + "/script>"}</body></html>`);
       dosya.click();
     }
 
+    function teklifDipnotYazi(dizayn, form) {
+      const yazi = String(dizayn?.dipnot || "");
+      if (!form?.kdvDahil) return yazi;
+      return yazi.split("Birim fiyatlara KDV dahil değildir.").join("Birim fiyatlara KDV dahildir.");
+    }
+
     function frMetinCoz(metin, dizayn, form) {
       const hesap = form ? teklifToplamlari() : { ara: 0, kdv: 0, genel: 0 };
       const map = {
@@ -12784,7 +12791,7 @@ ${"<" + "/script>"}</body></html>`);
         "[Eposta]": dizayn.eposta || "",
         "[Vergi]": dizayn.vergi || "",
         "[Baslik]": dizayn.baslik || "TEKLİF FORMU",
-        "[Dipnot]": dizayn.dipnot || "",
+        "[Dipnot]": teklifDipnotYazi(dizayn, form),
         "[BelgeNo]": form?.belge || (form?.yeni ? "Taslak" : "—"),
         "[Tarih]": teklifTrTarih(form?.tarih) || form?.tarih || "",
         "[Gecerlilik]": teklifTrTarih(form?.gecerlilik) || form?.gecerlilik || "",
@@ -13414,7 +13421,7 @@ ${"<" + "/script>"}</body></html>`);
       return {
         yeni: true, ind: 0, belge: "", tarih: teklifBugunIso(), gecerlilik: teklifGunEkleIso(teklifBugunIso(), 7),
         firmaKod: "", firmaAd: "", adres: "", sehir: "", telefon: "", telefonlar: [], vergiDaire: "", vergiNo: "",
-        pb: "TL", kur: 1, aciklama: "", iptal: false, converted: false,
+        pb: "TL", kur: 1, aciklama: "", iptal: false, converted: false, kdvDahil: false,
         tasarim: teklifTasarimDepoOku().aktif || "klasik",
         satirlar: [teklifBosSatir()],
       };
@@ -13426,6 +13433,43 @@ ${"<" + "/script>"}</body></html>`);
       const fiyat = Number(satir.fiyat) || 0;
       const isk = Math.min(100, Math.max(0, Number(satir.isk) || 0));
       return miktar * fiyat * (1 - isk / 100);
+    }
+
+    function teklifKdvDahilMi(form = teklifForm) {
+      return !!form?.kdvDahil;
+    }
+
+    function teklifKdvCarpan(satir) {
+      const oran = Math.min(100, Math.max(0, Number(satir?.kdv) || 0));
+      return 1 + oran / 100;
+    }
+
+    function teklifFiyatYazi(n) {
+      const sayi = Number(n);
+      if (!Number.isFinite(sayi)) return "";
+      return String(Math.round(sayi * 10000) / 10000);
+    }
+
+    function teklifBirimGoster(satir, form = teklifForm) {
+      const net = Number(satir?.fiyat) || 0;
+      return teklifKdvDahilMi(form) ? net * teklifKdvCarpan(satir) : net;
+    }
+
+    function teklifSatirTutarGoster(satir, form = teklifForm) {
+      const net = teklifSatirNet(satir);
+      return teklifKdvDahilMi(form) ? net * teklifKdvCarpan(satir) : net;
+    }
+
+    function teklifGorunenTutarToplam(form = teklifForm) {
+      return (form?.satirlar || []).reduce((sum, satir) => sum + teklifSatirTutarGoster(satir, form), 0);
+    }
+
+    function teklifFiyatNetOku(ham, oncekiKdv, oncekiFiyat) {
+      if (!teklifKdvDahilMi()) return ham;
+      const carpan = 1 + Math.min(100, Math.max(0, Number(oncekiKdv) || 0)) / 100;
+      if (teklifFiyatYazi(ham) === teklifFiyatYazi((Number(oncekiFiyat) || 0) * carpan)) return Number(oncekiFiyat) || 0;
+      if (!(carpan > 0)) return ham;
+      return Math.round((ham / carpan) * 10000) / 10000;
     }
 
     function teklifToplamlari() {
@@ -13459,7 +13503,10 @@ ${"<" + "/script>"}</body></html>`);
     function teklifAltYaz() {
       const hesap = teklifToplamlari();
       const yaz = (id, deger) => { const el = document.getElementById(id); if (el) el.value = para.format(deger || 0); };
-      yaz("teklifAltTutar", hesap.ara);
+      const altTutar = teklifKdvDahilMi() ? teklifGorunenTutarToplam() : hesap.ara;
+      yaz("teklifAltTutar", altTutar);
+      const altTutarEl = document.getElementById("teklifAltTutar");
+      if (altTutarEl) altTutarEl.title = teklifKdvDahilMi() ? "Satır tutarlarının KDV dahil toplamı" : "Satır tutarlarının toplamı";
       yaz("teklifAltAra", hesap.ara);
       yaz("teklifAltKdv", hesap.kdv);
       yaz("teklifAltGenel", hesap.genel);
@@ -13513,13 +13560,13 @@ ${"<" + "/script>"}</body></html>`);
       if (!teklifSatirDovizli(satir)) return 0;
       const kur = teklifKurDeger();
       if (!(kur > 0)) return 0;
-      return (Number(satir.fiyat) || 0) / kur;
+      return teklifBirimGoster(satir) / kur;
     }
     function teklifDovizTutar(satir) {
       if (!teklifSatirDovizli(satir)) return 0;
       const kur = teklifKurDeger();
       if (!(kur > 0)) return 0;
-      return teklifSatirNet(satir) / kur;
+      return teklifSatirTutarGoster(satir) / kur;
     }
     function teklifDovizSayiYazi(n) {
       if (!Number.isFinite(n)) return "";
@@ -13622,10 +13669,20 @@ ${"<" + "/script>"}</body></html>`);
         if (el) el.readOnly = kilit;
       }
       document.getElementById("teklifPb").disabled = kilit;
+      const kdvTik = document.getElementById("teklifKdvTik");
+      if (kdvTik) {
+        kdvTik.checked = teklifKdvDahilMi(form);
+        kdvTik.disabled = kilit;
+      }
       document.querySelectorAll("#teklifForm .tarih-btn").forEach((btn) => { btn.disabled = kilit; });
       const govde = document.getElementById("teklifSatirlar");
       govde.replaceChildren();
       const dovizKolon = teklifDovizBaslik(form);
+      document.querySelectorAll("#teklifTablo thead th").forEach((th) => {
+        const ad = th.textContent.trim();
+        if (ad === "Birim Fiyatı") th.title = teklifKdvDahilMi(form) ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat";
+        if (ad === "Tutar") th.title = teklifKdvDahilMi(form) ? "KDV dahil satır tutarı" : "KDV hariç satır tutarı";
+      });
       form.satirlar.forEach((satir, index) => {
         const tr = document.createElement("tr");
         tr.dataset.i = String(index);
@@ -13659,7 +13716,8 @@ ${"<" + "/script>"}</body></html>`);
           } else {
             const input = document.createElement("input");
             input.dataset.alan = alan;
-            input.value = satir[alan] ?? "";
+            input.value = alan === "fiyat" ? teklifFiyatYazi(teklifBirimGoster(satir, form)) : (satir[alan] ?? "");
+            if (alan === "fiyat") input.title = teklifKdvDahilMi(form) ? "KDV dahil birim fiyat" : "KDV hariç birim fiyat";
             if (sayi) input.type = "number";
             input.readOnly = kilit;
             if (alan === "ad") {
@@ -13680,7 +13738,8 @@ ${"<" + "/script>"}</body></html>`);
         tutarTd.className = "n";
         const tutarInput = document.createElement("input");
         tutarInput.readOnly = true;
-        tutarInput.value = para.format(teklifSatirNet(satir));
+        tutarInput.value = para.format(teklifSatirTutarGoster(satir, form));
+        tutarInput.title = teklifKdvDahilMi(form) ? "KDV dahil satır tutarı" : "KDV hariç satır tutarı";
         tutarInput.dataset.alan = "tutar";
         tutarTd.appendChild(tutarInput);
         tr.appendChild(tutarTd);
@@ -13775,10 +13834,14 @@ ${"<" + "/script>"}</body></html>`);
         }
         const pbAlan = row.querySelector(`[data-alan="pb"]`);
         if (pbAlan) satir.pb = teklifPbKod(pbAlan.value);
-        for (const alan of ["miktar", "fiyat", "isk", "kdv"]) {
+        const oncekiKdv = Number(satir.kdv) || 0;
+        const oncekiFiyat = Number(satir.fiyat) || 0;
+        for (const alan of ["miktar", "isk", "kdv"]) {
           const input = row.querySelector(`[data-alan="${alan}"]`);
           if (input) satir[alan] = Number(input.value) || 0;
         }
+        const fiyatInput = row.querySelector(`[data-alan="fiyat"]`);
+        if (fiyatInput) satir.fiyat = teklifFiyatNetOku(Number(fiyatInput.value) || 0, oncekiKdv, oncekiFiyat);
         if (satir.kod !== oncekiKod) {
           satir.stok = 0;
           satir.resim = "";
@@ -13786,7 +13849,11 @@ ${"<" + "/script>"}</body></html>`);
           satir.resimYok = false;
         }
         const tutar = row.querySelector(`[data-alan="tutar"]`);
-        if (tutar) tutar.value = para.format(teklifSatirNet(satir));
+        if (tutar) tutar.value = para.format(teklifSatirTutarGoster(satir));
+        if (fiyatInput && teklifKdvDahilMi() && document.activeElement !== fiyatInput) {
+          const goster = teklifFiyatYazi(teklifBirimGoster(satir));
+          if (fiyatInput.value !== goster) fiyatInput.value = goster;
+        }
         const dvzTutar = row.querySelector(`[data-alan="dvzTutar"]`);
         if (dvzTutar) dvzTutar.value = teklifSatirDovizli(satir) ? para.format(teklifDovizTutar(satir)) : "";
         const dvzFiyat = row.querySelector(`[data-alan="dvzFiyat"]`);
@@ -13852,10 +13919,10 @@ ${"<" + "/script>"}</body></html>`);
         if (anahtar === "aciklama") return satir.aciklama || "";
         if (anahtar === "miktar") return miktarFmt.format(Number(satir.miktar) || 0);
         if (anahtar === "birim") return satir.birim || "";
-        if (anahtar === "fiyat") return teklifPara(satir.fiyat, satir.pb || form?.pb);
+        if (anahtar === "fiyat") return teklifPara(teklifBirimGoster(satir, form), satir.pb || form?.pb);
         if (anahtar === "isk") return (Number(satir.isk) || 0) ? "%" + miktarFmt.format(Number(satir.isk) || 0) : "—";
         if (anahtar === "kdv") return "%" + miktarFmt.format(Number(satir.kdv) || 0);
-        if (anahtar === "tutar") return teklifPara(teklifSatirNet(satir), satir.pb || form?.pb);
+        if (anahtar === "tutar") return teklifPara(teklifSatirTutarGoster(satir, form), satir.pb || form?.pb);
         return "";
       };
       let satirAdet = 0;
@@ -15444,9 +15511,24 @@ ${"<" + "/script>"}</body></html>`);
       }
     });
 
+    document.getElementById("teklifKdvTik").addEventListener("change", () => {
+      if (teklifFormCiziliyor || !teklifForm) return;
+      const kutu = document.getElementById("teklifKdvTik");
+      if (!teklifDuzenlenebilir()) {
+        if (kutu) kutu.checked = teklifKdvDahilMi();
+        return;
+      }
+      clearTimeout(teklifYaziZaman);
+      teklifFormOku();
+      teklifForm.kdvDahil = !!kutu?.checked;
+      teklifFormYaz();
+      teklifKagitCiz();
+    });
+
     document.getElementById("teklifForm").addEventListener("input", (event) => {
       if (!teklifDuzenlenebilir()) return;
       const hedef = event.target;
+      if (hedef.id === "teklifKdvTik") return;
       if (hedef.id === "teklifTarih" && hedef.value) teklifGecerlilikOtomatik(hedef.value);
       if (hedef.dataset.alan === "dvzFiyat") {
         const kur = Number(document.getElementById("teklifKur").value) || 0;
