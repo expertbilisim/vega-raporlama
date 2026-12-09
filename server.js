@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.44";
+const UYGULAMA_SURUM = "1.2.45";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -12273,7 +12273,7 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (betik.includes("//B")) sorun.push("gizli vbs");
   if (kuruluBaslatVbsIcerik().includes(', 0, False')) sorun.push("başlatıcı gizli");
   if (!kuruluBaslatVbsIcerik().includes(', 1, False')) sorun.push("başlatıcı görünür değil");
-  if (UYGULAMA_SURUM !== "1.2.44") sorun.push("sürüm");
+  if (UYGULAMA_SURUM !== "1.2.45") sorun.push("sürüm");
   if (!String(acikSatisDisla(2026) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
   if (donemYilSec([12, 0]) !== 0) sorun.push("dönem numarası yıl oldu");
   if (donemYilSec(["0", "2026"]) !== 2026) sorun.push("TBLDONEM yılı okunmadı");
