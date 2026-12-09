@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.46";
+const UYGULAMA_SURUM = "1.2.47";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -1078,8 +1078,13 @@ END
   return yil;
 }
 
+const acikSatisKapatOnbellek = new Map();
+
 async function acikSatislariKapat(firma, donem, yil) {
   if (!(yil >= 1990 && yil <= 2100)) return [];
+  const anahtar = String(firma) + ":" + String(donem) + ":" + String(yil);
+  if (acikSatisKapatOnbellek.has(anahtar)) return [];
+  acikSatisKapatOnbellek.set(anahtar, Date.now());
   const baslikAd = donemTablo(firma, donem, "TBLALSIPBASLIK");
   const baslik = await nesneVar(baslikAd);
   if (!baslik) return [];
@@ -1087,109 +1092,65 @@ async function acikSatislariKapat(firma, donem, yil) {
   if (!kolon.has("STATUS") || !kolon.has("BELGENO") || !kolon.has("TARIH")) return [];
   const set = ["STATUS = 1"];
   if (kolon.has("LADATE")) set.push("LADATE = GETDATE()");
-  const kapanan = [];
-
-  // TBLDONEM yılının dışındaki açık satışlar (ör. 2024 Artı1 Market) bu dönemde görünmesin.
-  const eskiYil = await queryLines(`
-SET NOCOUNT ON;
-UPDATE b
-SET ${set.join(", ")}
-FROM ${baslik} b
-WHERE ISNULL(b.IPTAL, 0) = 0
-  AND ISNULL(b.STATUS, 0) = 0
-  AND (
-    b.TARIH IS NULL
-    OR YEAR(b.TARIH) <> ${yil}
-  );
-SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'eski-yil';
-`);
-  if ((Number((eskiYil[0] || "").split("|")[1]) || 0) > 0) kapanan.push("eski-yil");
-
   const hedefler = SATISA_KAPAT.filter((item) => item.donemYil === yil);
-  for (const hedef of hedefler) {
-    const belge = sqlMetin(hedef.belge);
-    const tarih = sqlMetin(hedef.tarih);
-    const lines = await queryLines(`
+  const ozelOr = hedefler.map((item) => `(RTRIM(b.BELGENO) = N'${sqlMetin(item.belge)}' AND b.TARIH >= '${sqlMetin(item.tarih)}' AND b.TARIH < DATEADD(day, 1, '${sqlMetin(item.tarih)}'))`).join(" OR ");
+  const artiKosul = kolon.has("FIRMAADI")
+    ? `OR (
+      UPPER(REPLACE(REPLACE(REPLACE(ISNULL(b.FIRMAADI, N''), N'İ', N'I'), N'İ', N'I'), N' ', N'')) LIKE N'%ARTI1%'
+      AND (b.TARIH IS NULL OR b.TARIH < '${yil}-01-01' OR b.TARIH >= '${yil + 1}-01-01')
+    )`
+    : "";
+  // Tek UPDATE: eski yıl + bilinen belgeler + Artı1 Market. Açılışı yavaşlatmasın diye oturumda bir kez.
+  const lines = await queryLines(`
 SET NOCOUNT ON;
 UPDATE b
 SET ${set.join(", ")}
 FROM ${baslik} b
 WHERE ISNULL(b.IPTAL, 0) = 0
   AND ISNULL(b.STATUS, 0) = 0
-  AND RTRIM(b.BELGENO) = N'${belge}'
-  AND CONVERT(date, b.TARIH) = CONVERT(date, N'${tarih}', 23);
-SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'${belge}';
-`);
-    const adet = Number((lines[0] || "").split("|")[1]) || 0;
-    if (adet > 0) kapanan.push(hedef.belge);
-  }
-
-  // Artı1 Market: seçilen TBLDONEM yılı dışındaki açık satışları düş.
-  if (kolon.has("FIRMAADI")) {
-    const artiAdSql = `UPPER(REPLACE(REPLACE(REPLACE(ISNULL(b.FIRMAADI, N''), N'İ', N'I'), N'İ', N'I'), N' ', N''))`;
-    const arti = await queryLines(`
-SET NOCOUNT ON;
-UPDATE b
-SET ${set.join(", ")}
-FROM ${baslik} b
-WHERE ISNULL(b.IPTAL, 0) = 0
-  AND ISNULL(b.STATUS, 0) = 0
-  AND (
-    ${artiAdSql} LIKE N'%ARTI1%'
-    OR ${artiAdSql} LIKE N'%ARTI1MARKET%'
-  )
   AND (
     b.TARIH IS NULL
-    OR YEAR(b.TARIH) <> ${yil}
-    OR (
-      PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) > 0
-      AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NOT NULL
-      AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) <> ${yil}
-    )
+    OR b.TARIH < '${yil}-01-01'
+    OR b.TARIH >= '${yil + 1}-01-01'
+    ${ozelOr ? "OR (" + ozelOr + ")" : ""}
+    ${artiKosul}
   );
-SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'arti1-market';
+SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'kapat';
 `);
-    if ((Number((arti[0] || "").split("|")[1]) || 0) > 0) kapanan.push("arti1-market");
-  }
-  return kapanan;
+  const adet = Number((lines[0] || "").split("|")[1]) || 0;
+  return adet > 0 ? ["eski-yil"] : [];
 }
 
-function donemYilSqlFiltre(yil) {
+function isoTarihSql(iso) {
+  const yazi = String(iso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(yazi)) return "";
+  return `CONVERT(datetime, N'${yazi}', 23)`;
+}
+
+function donemYilSqlFiltre(yil, basGun, bitGun) {
   if (!(yil >= 1990 && yil <= 2100)) return "";
+  let bas = yil + "-01-01";
+  let bit = yil + "-12-31";
+  const basIso = String(basGun || "").slice(0, 10);
+  const bitIso = String(bitGun || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(basIso) && Number(basIso.slice(0, 4)) === yil && basIso >= bas) bas = basIso;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(bitIso) && Number(bitIso.slice(0, 4)) === yil && bitIso <= bit) bit = bitIso;
+  // YEAR()/PATINDEX yok: tarih aralığı indeks kullanılabilir.
   return `
-  AND b.TARIH IS NOT NULL
-  AND YEAR(b.TARIH) = ${yil}
-  AND (
-    PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) = 0
-    OR TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NULL
-    OR TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) = ${yil}
-  )`;
+  AND b.TARIH >= ${isoTarihSql(bas)}
+  AND b.TARIH < DATEADD(day, 1, ${isoTarihSql(bit)})`;
 }
 
-function acikSatisDisla(yil, cariVar = false) {
+function acikSatisDisla(yil) {
   if (!(yil >= 1990 && yil <= 2100)) return "";
-  const ozel = SATISA_KAPAT.filter((item) => item.donemYil === yil).map((item) => `
+  // Ağır string/PATINDEX yok. Bilinen eski belgeler tarih aralığı dışında zaten elenir;
+  // aynı gün/belge eşleşmesi için yalnız sabit liste.
+  return SATISA_KAPAT.filter((item) => item.donemYil === yil).map((item) => `
   AND NOT (
     RTRIM(b.BELGENO) = N'${sqlMetin(item.belge)}'
-    AND CONVERT(date, b.TARIH) = CONVERT(date, N'${sqlMetin(item.tarih)}', 23)
+    AND b.TARIH >= '${sqlMetin(item.tarih)}'
+    AND b.TARIH < DATEADD(day, 1, '${sqlMetin(item.tarih)}')
   )`).join("");
-  const adTemiz = (alan) => `UPPER(REPLACE(REPLACE(REPLACE(ISNULL(${alan}, N''), N'İ', N'I'), N'İ', N'I'), N' ', N''))`;
-  const artiAd = `
-  AND NOT (
-    (
-      ${adTemiz("b.FIRMAADI")} LIKE N'%ARTI1%'
-      ${cariVar ? `OR ${adTemiz("c.FIRMAADI")} LIKE N'%ARTI1%' OR UPPER(ISNULL(c.FIRMAKODU, N'')) = N'CARTI02'` : ""}
-    )
-    AND (
-      YEAR(b.TARIH) <> ${yil}
-      OR (
-        PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) > 0
-        AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NOT NULL
-        AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) <> ${yil}
-      )
-    )
-  )`;
-  return ozel + artiAd;
 }
 
 async function satisHareketKaynaklari(firma, donem) {
@@ -8841,12 +8802,9 @@ ORDER BY 2, IND;
         if (basGun < yilBas) basGun = yilBas;
         if (bitGun > yilBit) bitGun = yilBit;
       }
-      const tarihSql = [
-        basGun ? `AND b.TARIH >= ${sqlTarihIfade(basGun)}` : "",
-        bitGun ? `AND b.TARIH < DATEADD(day, 1, ${sqlTarihIfade(bitGun)})` : "",
-      ].join(" ");
-      const donemYilSql = donemYilSqlFiltre(donemYil);
-      const acikDis = durum === "acik" ? acikSatisDisla(donemYil, cariVar) : "";
+      // Tek sargable tarih aralığı: YEAR()/PATINDEX yok. Açılışı hızlandırır.
+      const donemYilSql = donemYilSqlFiltre(donemYil, basGun, bitGun);
+      const acikDis = durum === "acik" ? acikSatisDisla(donemYil) : "";
       const durumSql = durum === "iptal"
         ? `AND ISNULL(b.IPTAL, 0) = 1 ${donemYilSql}`
         : durum === "kapali"
@@ -8901,7 +8859,6 @@ FROM ${baslik} b
 JOIN ${hareket} h ON h.EVRAKNO = b.IND
 ${cariVar ? `LEFT JOIN ${cari} c ON c.IND = b.FIRMANO` : ""}
 WHERE 1 = 1
-  ${tarihSql}
   ${durumSql}
   ${arama}
 ORDER BY b.TARIH, b.BELGENO, h.SATIRNO, h.IND;
@@ -12372,10 +12329,11 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (betik.includes("//B")) sorun.push("gizli vbs");
   if (kuruluBaslatVbsIcerik().includes(', 0, False')) sorun.push("başlatıcı gizli");
   if (!kuruluBaslatVbsIcerik().includes(', 1, False')) sorun.push("başlatıcı görünür değil");
-  if (UYGULAMA_SURUM !== "1.2.46") sorun.push("sürüm");
-  if (!String(acikSatisDisla(2026, true) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
-  if (!String(acikSatisDisla(2026, true) || "").includes("ARTI")) sorun.push("Artı1 Market kuralı yok");
-  if (!String(donemYilSqlFiltre(2026) || "").includes("YEAR(b.TARIH) = 2026")) sorun.push("yıl filtresi yok");
+  if (UYGULAMA_SURUM !== "1.2.47") sorun.push("sürüm");
+  if (!String(acikSatisDisla(2026) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
+  if (!String(donemYilSqlFiltre(2026) || "").includes("2026-01-01")) sorun.push("yıl filtresi yok");
+  if (!String(donemYilSqlFiltre(2026) || "").includes("CONVERT(datetime, N'2026-01-01', 23)")) sorun.push("ISO tarih SQL yok");
+  if (/YEAR\s*\(/i.test(String(donemYilSqlFiltre(2026) || ""))) sorun.push("YEAR() yavaş filtre");
   if (belgeNoYil("BST2024000000001") !== 2024) sorun.push("belge yılı okunmadı");
   if (belgeNoYil("A0000009") !== 0) sorun.push("belge yılı yanlış");
   if (!arti1MarketMi("CARTI02", "ARTI 1 MARKET")) sorun.push("Artı1 Market tanınmadı");
@@ -12383,7 +12341,8 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (donemYilSec(["0", "2026"]) !== 2026) sorun.push("TBLDONEM yılı okunmadı");
   if (donemYili.toString().includes("return no >= 1990")) sorun.push("yıl yedeği duruyor");
   if (!donemYili.toString().includes("FROM dbo.TBLDONEM WHERE")) sorun.push("tek TBLDONEM satırı yok");
-  if (!acikSatislariKapat.toString().includes("YEAR(b.TARIH) <>")) sorun.push("eski yıl kapatma yok");
+  if (!acikSatislariKapat.toString().includes("acikSatisKapatOnbellek")) sorun.push("kapatma önbelleği yok");
+  if (!acikSatislariKapat.toString().includes("${yil}-01-01")) sorun.push("eski yıl kapatma yok");
   const paket = girisPaketSql(101, true);
   const tarama = paket.indexOf("FROM sys.tables");
   const kosul = paket.indexOf("IF @a5 < 0");
