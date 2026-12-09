@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.42";
+const UYGULAMA_SURUM = "1.2.43";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -1747,8 +1747,51 @@ ORDER BY ${yilKolon}, ${noKolon};
   return donemleriIsaretle(firmaNo, yedek);
 }
 
+function girisKilitIfadesi(kod) {
+  return kod === "vegawina5" ? " WITH (NOLOCK)" : "";
+}
+
+async function donemleriIsaretleA5(firmaNo, liste) {
+  const ilgi = new Map();
+  const adlar = [];
+  for (const item of liste) {
+    for (const kok of ["TBLSATFATBASLIK", "TBLPSATFATBASLIK", "TBLSTOKHAREKETLERI"]) {
+      const tablo = donemTablo(firmaNo, item.no, kok);
+      adlar.push(tablo);
+      ilgi.set(tablo.toUpperCase(), item.no);
+    }
+  }
+  if (!adlar.length) return liste.map((item) => ({ ...item, hareket: false }));
+  const listeSql = adlar.map((ad) => `N'${String(ad).replace(/'/g, "''")}'`).join(", ");
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N'p', t.name, CAST(SUM(p.rows) AS varchar(20))
+FROM sys.tables t
+JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
+WHERE t.name IN (${listeSql})
+GROUP BY t.name;
+`);
+  const dolu = new Set();
+  for (const line of lines) {
+    const p = line.split("|");
+    if ((p[0] || "").trim() !== "p") continue;
+    const no = ilgi.get((p[1] || "").trim().toUpperCase());
+    if (!no) continue;
+    if ((Number((p[2] || "").trim()) || 0) > 0) dolu.add(no);
+  }
+  return liste.map((item) => ({ ...item, hareket: dolu.has(item.no) }));
+}
+
 async function donemleriIsaretle(firmaNo, liste) {
   if (!liste.length) return liste;
+  const model = await vegaModel().catch(() => null);
+  if (model?.kod === "vegawina5") {
+    try {
+      return await donemleriIsaretleA5(firmaNo, liste);
+    } catch {
+      return liste.map((item) => ({ ...item, hareket: false }));
+    }
+  }
   const kume = await semaTablolari().catch(() => null);
   const varOlan = [];
   for (const item of liste) {
@@ -7388,6 +7431,7 @@ FOR JSON PATH;
         const taze = await lisansSunucuyaGonder();
         if (!taze.gecerli) return gonder(res, 403, { error: taze.mesaj, lisans: true });
       }
+      const model = await vegaModel().catch(() => null);
       const rows = await query(`
 SET NOCOUNT ON;
 SELECT TOP 1
@@ -7395,7 +7439,7 @@ SELECT TOP 1
   USERNAME AS kullanici,
   ISNULL(AD, N'') AS ad,
   ISNULL(SOYAD, N'') AS soyad
-FROM TBLUSERS
+FROM TBLUSERS${girisKilitIfadesi(model?.kod)}
 WHERE USERNAME = N'${kullanici}'
   AND (
     NULLIF(LTRIM(RTRIM(ISNULL(SIFRE, N''))), N'') IS NULL
@@ -11604,8 +11648,15 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (betik.includes("//B")) sorun.push("gizli vbs");
   if (kuruluBaslatVbsIcerik().includes(', 0, False')) sorun.push("başlatıcı gizli");
   if (!kuruluBaslatVbsIcerik().includes(', 1, False')) sorun.push("başlatıcı görünür değil");
-  if (UYGULAMA_SURUM !== "1.2.42") sorun.push("sürüm");
+  if (UYGULAMA_SURUM !== "1.2.43") sorun.push("sürüm");
   if (!String(acikSatisDisla(2026) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
+  if (!satisHareketKaynaklari.toString().includes("donemTablo(firma, donem, \"TBLSTOKHAREKETLERI\")")) sorun.push("seçilen dönem yok");
+  if (satisHareketKaynaklari.toString().includes("cariHareketTablolari")) sorun.push("tüm dönemler taranıyor");
+  const a5Isaret = donemleriIsaretleA5.toString();
+  if (!a5Isaret.includes("sys.partitions")) sorun.push("katalog satır sayısı yok");
+  if (a5Isaret.includes("IZAHAT IN")) sorun.push("A5 stok tablosu taranıyor");
+  if (!donemleriIsaretle.toString().includes("donemleriIsaretleA5")) sorun.push("A5 giriş işareti yok");
+  if (girisKilitIfadesi("vegawina5") !== " WITH (NOLOCK)") sorun.push("giriş kilidi yok");
   const pencere = pencereBaslatKomutu("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "http://127.0.0.1:3850", "C:\\Users\\AYTAÇOĞLU\\AppData\\Local\\Vega Raporlama\\pencere");
   if (!pencere.startsWith('start "" ')) sorun.push("pencere start değil");
   if (sorun.length) {
