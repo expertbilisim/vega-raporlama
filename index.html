@@ -3538,6 +3538,7 @@
         </table>
       </div>
       <div id="siparislerMenu" hidden>
+        <button type="button" id="siparislerSatisaKapat">Satışa kapat</button>
         <button type="button" id="siparislerIptal">Sipariş iptali</button>
       </div>
     </div>
@@ -4549,6 +4550,27 @@
       return donemler.find((item) => item.no === no) || null;
     }
 
+    function oturumDonemYili() {
+      const kayitli = Number(oturum?.donemYil);
+      if (kayitli >= 1990 && kayitli <= 2100) return kayitli;
+      const no = Number(oturum?.donem);
+      const havuz = donemler.concat(typeof ayarDonemler !== "undefined" && Array.isArray(ayarDonemler) ? ayarDonemler : []);
+      const bulunan = havuz.find((item) => item.no === no);
+      const yil = Number(bulunan?.yil);
+      if (yil >= 1990 && yil <= 2100) return yil;
+      const seciliYil = Number(seciliDonem()?.yil);
+      if (seciliYil >= 1990 && seciliYil <= 2100) return seciliYil;
+      return new Date().getFullYear();
+    }
+
+    function donemReferansGun() {
+      const yil = oturumDonemYili();
+      const bugun = new Date();
+      bugun.setHours(0, 0, 0, 0);
+      if (bugun.getFullYear() === yil) return bugun;
+      return new Date(yil, 11, 31);
+    }
+
     function yazOzet() {
       const firma = seciliFirma();
       const donem = seciliDonem();
@@ -4730,11 +4752,12 @@
     function karlilikTarihHazirla() {
       const bas = document.getElementById("karlilikBas");
       const bit = document.getElementById("karlilikBit");
-      if (bas.value && bit.value) return;
-      const donem = typeof seciliDonem === "function" ? seciliDonem() : null;
-      const yil = Number(donem?.yil) >= 1990 ? Number(donem.yil) : new Date().getFullYear();
-      if (!bas.value) bas.value = yil + "-01-01";
-      if (!bit.value) bit.value = yil + "-12-31";
+      const yil = oturumDonemYili();
+      const basYil = Number(String(bas.value || "").slice(0, 4));
+      const bitYil = Number(String(bit.value || "").slice(0, 4));
+      if (bas.value && bit.value && basYil === yil && bitYil === yil) return;
+      bas.value = yil + "-01-01";
+      bit.value = yil + "-12-31";
     }
     async function raporuAc(q) {
       const no = ++raporIstek;
@@ -4789,6 +4812,8 @@
         select.appendChild(option);
       }
       if (oturum?.donem) select.value = String(oturum.donem);
+      select.disabled = true;
+      select.title = "Girişte seçilen dönem";
     }
 
     async function hizYukle() {
@@ -4798,7 +4823,7 @@
       ozet.textContent = "Hazırlanıyor…";
       const params = new URLSearchParams({
         firma: String(oturum.firma),
-        donem: String(document.getElementById("panelDonem").value || oturum.donem),
+        donem: String(oturum.donem),
         kod: panelUrun.kod,
       });
       const body = await getir("/api/satis-hizi?" + params);
@@ -4892,7 +4917,7 @@
       document.getElementById("fiyatNot").textContent = "Hazırlanıyor…";
       const params = new URLSearchParams({
         firma: String(oturum.firma),
-        donem: String(document.getElementById("panelDonem").value || oturum.donem),
+        donem: String(oturum.donem),
         kod: panelUrun.kod,
         islem: document.getElementById("panelIslem").value,
       });
@@ -5518,6 +5543,7 @@
           firma: body.firma,
           firmalar: [body.firma],
           donem: body.donem,
+          donemYil: Number(seciliDonem()?.yil) || 0,
           firmaYazi: document.getElementById("ozetFirma").value,
           sube: document.getElementById("sube").value || "MERKEZ",
           kasa: document.getElementById("kasa").value || "MERKEZ",
@@ -6750,15 +6776,20 @@ ${"<" + "/script>"}</body></html>`);
       const donemNo = Number(document.getElementById("ayarDonem").value);
       const donem = ayarDonemler.find((item) => item.no === donemNo);
       if (!donem) return;
-      const adlar = secili.map((no) => ayarFirmaAd(ayarFirmalar.find((item) => item.no === no))).filter(Boolean);
-      const oncekiFirmalar = (oturum.firmalar || [oturum.firma]).map(Number).join(",");
+      const ad = ayarFirmaAd(ayarFirmalar.find((item) => item.no === birincilNo));
+      const oncekiFirma = Number(oturum.firma);
       const oncekiDonem = Number(oturum.donem);
-      oturum.firmalar = secili.slice();
+      document.querySelectorAll("#ayarFirmaMenu input").forEach((input) => {
+        input.checked = Number(input.value) === birincilNo;
+      });
+      ayarFirmaSinifla();
+      oturum.firmalar = [birincilNo];
       oturum.firma = birincilNo;
       oturum.donem = donem.no;
-      oturum.firmaYazi = adlar.join(", ") + (donem.yil ? " - " + donem.yil : "");
+      oturum.donemYil = Number(donem.yil) || 0;
+      oturum.firmaYazi = ad + (donem.yil ? " - " + donem.yil : "");
       ayarBasligaYaz();
-      if (oncekiFirmalar === secili.join(",") && oncekiDonem === donem.no) return;
+      if (oncekiFirma === birincilNo && oncekiDonem === donem.no) return;
       document.querySelectorAll("#ev .rapor-ekran").forEach((ekran) => { ekran.hidden = true; });
       document.getElementById("menu").hidden = false;
       bugunIslemYukle().catch(() => {});
@@ -7192,10 +7223,10 @@ ${"<" + "/script>"}</body></html>`);
     }
 
     async function kasaAc(yazi) {
-      const tarih = yazi || kasaTarihYazi(new Date());
+      const tarih = yazi || kasaTarihYazi(donemReferansGun());
       document.getElementById("kasaTarih").value = kasaIso(tarih);
-      const bugun = kasaTarihYazi(new Date());
-      const dunTarih = new Date();
+      const bugun = kasaTarihYazi(donemReferansGun());
+      const dunTarih = donemReferansGun();
       dunTarih.setDate(dunTarih.getDate() - 1);
       const dun = kasaTarihYazi(dunTarih);
       document.getElementById("kasaBugun").classList.toggle("secili", tarih === bugun);
@@ -7277,12 +7308,12 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("menu").hidden = false;
     };
     document.getElementById("kasaBugun").onclick = () => {
-      kasaAc(kasaTarihYazi(new Date())).catch((error) => {
+      kasaAc(kasaTarihYazi(donemReferansGun())).catch((error) => {
         document.getElementById("kasaDurum").textContent = error.message;
       });
     };
     document.getElementById("kasaDun").onclick = () => {
-      const tarih = new Date();
+      const tarih = donemReferansGun();
       tarih.setDate(tarih.getDate() - 1);
       kasaAc(kasaTarihYazi(tarih)).catch((error) => {
         document.getElementById("kasaDurum").textContent = error.message;
@@ -7516,7 +7547,7 @@ ${"<" + "/script>"}</body></html>`);
     }
 
     function portfoyUstAnahtar(alan) {
-      return "vegaPortfoy" + portfoyTur + alan;
+      return "vegaPortfoy" + (oturum?.firma || 0) + ":" + (oturum?.donem || 0) + ":" + portfoyTur + alan;
     }
 
     function portfoyUstKaydet() {
@@ -7529,11 +7560,12 @@ ${"<" + "/script>"}</body></html>`);
     function portfoyUstOku() {
       const bas = localStorage.getItem(portfoyUstAnahtar("Bas"));
       const bit = localStorage.getItem(portfoyUstAnahtar("Bit"));
-      const bugun = kasaIso(kasaTarihYazi(new Date()));
-      const ileri = new Date();
-      ileri.setFullYear(ileri.getFullYear() + 1);
+      const yil = oturumDonemYili();
+      const bugun = kasaIso(kasaTarihYazi(donemReferansGun()));
+      const ileri = new Date(yil + 1, 11, 31);
       const bitVarsayilan = kasaIso(kasaTarihYazi(ileri));
-      document.getElementById("portfoyBas").value = /^\d{4}-\d{2}-\d{2}$/.test(bas || "") ? bas : "2025-12-31";
+      const basVarsayilan = yil + "-01-01";
+      document.getElementById("portfoyBas").value = /^\d{4}-\d{2}-\d{2}$/.test(bas || "") ? bas : basVarsayilan;
       document.getElementById("portfoyBit").value = /^\d{4}-\d{2}-\d{2}$/.test(bit || "") && bit !== bugun ? bit : bitVarsayilan;
       portfoySecili = new Set(String(localStorage.getItem(portfoyUstAnahtar("Durum")) || "").split("|").filter(Boolean));
       document.getElementById("portfoyAra").value = localStorage.getItem(portfoyUstAnahtar("Ara")) || "";
@@ -7970,8 +8002,9 @@ ${"<" + "/script>"}</body></html>`);
       kasaEkraniKapat();
       document.getElementById("maliyetDeger").hidden = false;
       document.getElementById("maliyetDetay").hidden = true;
-      document.getElementById("maliyetBas").value = "2025-12-31";
-      document.getElementById("maliyetBit").value = kasaIso(kasaTarihYazi(new Date()));
+      const maliyetYil = oturumDonemYili();
+      document.getElementById("maliyetBas").value = maliyetYil + "-01-01";
+      document.getElementById("maliyetBit").value = kasaIso(kasaTarihYazi(donemReferansGun()));
       document.getElementById("maliyetEkstre").value = "";
       document.getElementById("maliyetStok").value = "mevcut";
       document.getElementById("maliyetAra").value = "";
@@ -8010,7 +8043,7 @@ ${"<" + "/script>"}</body></html>`);
       document.querySelectorAll("#ciroRapor .araclar .kasa-gun[data-donem]").forEach((btn) => {
         btn.classList.toggle("secili", btn.dataset.donem === donem);
       });
-      const bugun = new Date();
+      const bugun = donemReferansGun();
       let bas = bugun;
       let bit = bugun;
       if (donem === "gunluk") {
@@ -8020,7 +8053,7 @@ ${"<" + "/script>"}</body></html>`);
       } else if (donem === "aylik") {
         bas = ciroAyEkle(bugun, -11);
       } else if (donem === "yillik") {
-        bas = new Date(bugun.getFullYear() - 4, 0, 1);
+        bas = new Date(bugun.getFullYear(), 0, 1);
       } else {
         return;
       }
@@ -8656,8 +8689,7 @@ ${"<" + "/script>"}</body></html>`);
       let bit = new Date(n, 11, 31);
       if (filtreBas && filtreBas > bas) bas = filtreBas;
       if (filtreBit && filtreBit < bit) bit = filtreBit;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       if (n === bugun.getFullYear() && bit > bugun) bit = bugun;
       if (bas > bit) return satisYilAralik(n);
       return { bas, bit, baslik: String(n) };
@@ -8666,8 +8698,7 @@ ${"<" + "/script>"}</body></html>`);
     function satisYilAralik(yil) {
       const n = Number(yil);
       if (!n) return null;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       const bas = new Date(n, 0, 1);
       let bit = new Date(n, 11, 31);
       if (n === bugun.getFullYear() && bit > bugun) bit = bugun;
@@ -8727,8 +8758,7 @@ ${"<" + "/script>"}</body></html>`);
     }
 
     function satisAralik(donem) {
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       if (donem === "bugun") return [bugun, bugun];
       if (donem === "dun") {
         const dun = new Date(bugun);
@@ -9324,8 +9354,7 @@ ${"<" + "/script>"}</body></html>`);
     function satisYilTarihYaz(yillar) {
       const liste = yillar.slice().sort((a, b) => a - b);
       if (!liste.length) return;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       const bas = new Date(liste[0], 0, 1);
       let bit = new Date(liste[liste.length - 1], 11, 31);
       if (liste[liste.length - 1] === bugun.getFullYear() && bit > bugun) bit = bugun;
@@ -9337,16 +9366,7 @@ ${"<" + "/script>"}</body></html>`);
     async function satisYillarKur() {
       satisYilKuruyor = true;
       try {
-        const firmalar = (oturum.firmalar && oturum.firmalar.length) ? oturum.firmalar : [oturum.firma];
-        const yillar = [];
-        for (const firmaNo of firmalar) {
-          const body = await getir("/api/donemler?firma=" + firmaNo);
-          for (const donem of body.items || []) {
-            const yil = Number(donem.yil);
-            if (yil >= 1990 && yil <= 2100 && !yillar.includes(yil)) yillar.push(yil);
-          }
-        }
-        yillar.sort((a, b) => a - b);
+        const yillar = [oturumDonemYili()];
         const kutu = document.getElementById("satisYilMenu");
         kutu.replaceChildren();
         for (const yil of yillar) {
@@ -9390,12 +9410,8 @@ ${"<" + "/script>"}</body></html>`);
         kolon: satisKolonSec(),
         olcu: satisMiktarMi() ? "miktar" : "tutar",
       });
-      const firmalar = (oturum.firmalar && oturum.firmalar.length) ? oturum.firmalar : [oturum.firma];
-      if (firmalar.length) params.set("firmalar", firmalar.join(","));
       const q = document.getElementById("satisAra").value.trim();
       if (q) params.set("q", q);
-      const yillar = satisSeciliYillar();
-      if (yillar.length) params.set("yillar", yillar.join(","));
       document.querySelectorAll("#satisOzelKodlar select").forEach((select) => {
         if (select.value) params.set("ok" + select.dataset.kod, select.value);
       });
@@ -9678,8 +9694,7 @@ ${"<" + "/script>"}</body></html>`);
       let bit = new Date(n, 11, 31);
       if (filtreBas && filtreBas > bas) bas = filtreBas;
       if (filtreBit && filtreBit < bit) bit = filtreBit;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       if (n === bugun.getFullYear() && bit > bugun) bit = bugun;
       if (bas > bit) return alisYilAralik(n);
       return { bas, bit, baslik: String(n) };
@@ -9688,8 +9703,7 @@ ${"<" + "/script>"}</body></html>`);
     function alisYilAralik(yil) {
       const n = Number(yil);
       if (!n) return null;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       const bas = new Date(n, 0, 1);
       let bit = new Date(n, 11, 31);
       if (n === bugun.getFullYear() && bit > bugun) bit = bugun;
@@ -9749,8 +9763,7 @@ ${"<" + "/script>"}</body></html>`);
     }
 
     function alisAralik(donem) {
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       if (donem === "bugun") return [bugun, bugun];
       if (donem === "dun") {
         const dun = new Date(bugun);
@@ -10348,8 +10361,7 @@ ${"<" + "/script>"}</body></html>`);
     function alisYilTarihYaz(yillar) {
       const liste = yillar.slice().sort((a, b) => a - b);
       if (!liste.length) return;
-      const bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
+      const bugun = donemReferansGun();
       const bas = new Date(liste[0], 0, 1);
       let bit = new Date(liste[liste.length - 1], 11, 31);
       if (liste[liste.length - 1] === bugun.getFullYear() && bit > bugun) bit = bugun;
@@ -10361,16 +10373,7 @@ ${"<" + "/script>"}</body></html>`);
     async function alisYillarKur() {
       alisYilKuruyor = true;
       try {
-        const firmalar = (oturum.firmalar && oturum.firmalar.length) ? oturum.firmalar : [oturum.firma];
-        const yillar = [];
-        for (const firmaNo of firmalar) {
-          const body = await getir("/api/donemler?firma=" + firmaNo);
-          for (const donem of body.items || []) {
-            const yil = Number(donem.yil);
-            if (yil >= 1990 && yil <= 2100 && !yillar.includes(yil)) yillar.push(yil);
-          }
-        }
-        yillar.sort((a, b) => a - b);
+        const yillar = [oturumDonemYili()];
         const kutu = document.getElementById("alisYilMenu");
         kutu.replaceChildren();
         for (const yil of yillar) {
@@ -10414,12 +10417,8 @@ ${"<" + "/script>"}</body></html>`);
         kolon: alisKolonSec(),
         olcu: alisMiktarMi() ? "miktar" : "tutar",
       });
-      const firmalar = (oturum.firmalar && oturum.firmalar.length) ? oturum.firmalar : [oturum.firma];
-      if (firmalar.length) params.set("firmalar", firmalar.join(","));
       const q = document.getElementById("alisAra").value.trim();
       if (q) params.set("q", q);
-      const yillar = alisSeciliYillar();
-      if (yillar.length) params.set("yillar", yillar.join(","));
       document.querySelectorAll("#alisOzelKodlar select").forEach((select) => {
         if (select.value) params.set("ok" + select.dataset.kod, select.value);
       });
@@ -10763,8 +10762,10 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("cari").hidden = true;
       kasaEkraniKapat();
       document.getElementById("bilanco").hidden = false;
-      if (!document.getElementById("bilancoBit").value) {
-        document.getElementById("bilancoBit").value = kasaIso(kasaTarihYazi(new Date()));
+      const bilancoYil = String(oturumDonemYili());
+      const bilancoBit = document.getElementById("bilancoBit");
+      if (!bilancoBit.value || !bilancoBit.value.startsWith(bilancoYil)) {
+        bilancoBit.value = kasaIso(kasaTarihYazi(donemReferansGun()));
       }
       try { await bilancoYukle(); }
       catch (error) { document.getElementById("bilancoDurum").textContent = error.message; }
@@ -12040,7 +12041,7 @@ ${"<" + "/script>"}</body></html>`);
       const toplamEl = document.getElementById("bugunIslemToplam");
       if (!liste || !oturum) return;
       dovizSeritYukle().catch(() => {});
-      const kod = bugunTarihKodu(new Date());
+      const kod = bugunTarihKodu(donemReferansGun());
       tarihEl.textContent = kod.split("-").reverse().join(".");
       toplamEl.textContent = "";
       liste.replaceChildren();
@@ -12141,6 +12142,10 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("cari").hidden = true;
       kasaEkraniKapat();
       document.getElementById("odemeTakvim").hidden = false;
+      const referans = donemReferansGun();
+      if (odemeTakvimAy.getFullYear() !== referans.getFullYear()) {
+        odemeTakvimAy = new Date(referans.getFullYear(), referans.getMonth(), 1);
+      }
       try {
         await hatirlatmalariYukle();
         await odemeTakvimYukle();
@@ -14921,7 +14926,7 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("rapor").hidden = true;
       document.getElementById("cari").hidden = true;
       kasaEkraniKapat();
-      const bugun = new Date();
+      const bugun = donemReferansGun();
       const bas = new Date(bugun.getFullYear(), bugun.getMonth(), bugun.getDate() - 29);
       if (!document.getElementById("siparisBit").value) document.getElementById("siparisBit").value = kasaIso(kasaTarihYazi(bugun));
       if (!document.getElementById("siparisBas").value) document.getElementById("siparisBas").value = kasaIso(kasaTarihYazi(bas));
@@ -14971,9 +14976,19 @@ ${"<" + "/script>"}</body></html>`);
       return String(oturum?.firma || 0) + ":" + String(oturum?.donem || 0);
     }
     function siparislerYil() {
-      const donem = ayarDonemler.find((item) => item.no === Number(oturum?.donem));
-      const yil = Number(donem?.yil);
-      return yil >= 1990 && yil <= 2100 ? yil : new Date().getFullYear();
+      return oturumDonemYili();
+    }
+    function siparisDonemDisi(satir) {
+      const durum = document.getElementById("siparislerDurum").value || "acik";
+      if (durum !== "acik") return false;
+      const yil = siparislerYil();
+      const tarih = String(satir.tarih || "").slice(0, 10);
+      const tarihYil = Number(tarih.slice(0, 4));
+      if (tarihYil && yil && tarihYil !== yil) return true;
+      if (yil !== 2026) return false;
+      const belge = String(satir.belgeNo || "").trim().toUpperCase();
+      return (belge === "BST2021000000001" && tarih === "2021-02-18")
+        || (belge === "A0000009" && tarih === "2021-03-31");
     }
     function siparislerYon() {
       return document.getElementById("siparislerYon").value === "verilen" ? "verilen" : "alinan";
@@ -15001,8 +15016,16 @@ ${"<" + "/script>"}</body></html>`);
       const kayit = siparislerAyarTumu()[siparislerAyarAnahtar()];
       const varKayit = kayit && typeof kayit === "object";
       const yil = siparislerYil();
-      document.getElementById("siparislerBas").value = varKayit ? (kayit.bas || "") : (yil + "-01-01");
-      document.getElementById("siparislerBit").value = varKayit ? (kayit.bit || "") : (yil + "-12-31");
+      let bas = varKayit ? (kayit.bas || "") : (yil + "-01-01");
+      let bit = varKayit ? (kayit.bit || "") : (yil + "-12-31");
+      const basYil = Number(String(bas).slice(0, 4));
+      const bitYil = Number(String(bit).slice(0, 4));
+      if (!bas || !bit || basYil !== yil || bitYil !== yil) {
+        bas = yil + "-01-01";
+        bit = yil + "-12-31";
+      }
+      document.getElementById("siparislerBas").value = bas;
+      document.getElementById("siparislerBit").value = bit;
       const durumlar = ["acik", "kapali", "iptal", "tumu"];
       document.getElementById("siparislerDurum").value = varKayit && durumlar.includes(kayit.durum) ? kayit.durum : "acik";
       document.getElementById("siparislerAra").value = varKayit ? (kayit.ara || "") : "";
@@ -15246,6 +15269,7 @@ ${"<" + "/script>"}</body></html>`);
       const params = new URLSearchParams({
         firma: String(oturum.firma),
         donem: String(oturum.donem),
+        yil: String(siparislerYil()),
         yon: siparislerYon(),
         durum: document.getElementById("siparislerDurum").value || "acik",
       });
@@ -15257,8 +15281,12 @@ ${"<" + "/script>"}</body></html>`);
       if (q) params.set("q", q);
       const body = await getir("/api/siparisler?" + params);
       if (no !== siparislerIstek) return;
-      siparislerSatirlar = body.satirlar || [];
+      siparislerSatirlar = (body.satirlar || []).filter((satir) => !siparisDonemDisi(satir));
       siparislerCiz();
+      if (Array.isArray(body.kapatilan) && body.kapatilan.length) {
+        document.getElementById("siparislerDurumYazi").textContent =
+          "Satışa kapatıldı: " + body.kapatilan.join(", ") + " · " + document.getElementById("siparislerDurumYazi").textContent;
+      }
     }
     function siparislerYenile() {
       siparislerAyarYaz();
@@ -15311,11 +15339,36 @@ ${"<" + "/script>"}</body></html>`);
       const menu = document.getElementById("siparislerMenu");
       menu.dataset.belge = urun.dataset.belge || "";
       menu.dataset.no = urun.dataset.no || "";
+      const satisaKapat = document.getElementById("siparislerSatisaKapat");
+      if (satisaKapat) satisaKapat.hidden = siparislerYon() !== "alinan";
       menu.hidden = false;
       const genislik = 180;
-      const yukseklik = 44;
+      const yukseklik = satisaKapat && !satisaKapat.hidden ? 78 : 44;
       menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - genislik)) + "px";
       menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - yukseklik)) + "px";
+    };
+    document.getElementById("siparislerSatisaKapat").onclick = (event) => {
+      event.stopPropagation();
+      const menu = document.getElementById("siparislerMenu");
+      const ind = Number(menu.dataset.belge);
+      const no = menu.dataset.no || "";
+      siparislerMenuKapat();
+      if (!ind || siparislerYon() !== "alinan") return;
+      if (!window.confirm((no || "Bu") + " numaralı sipariş satışa kapatılsın mı? Bu dönemde açık satış olarak görünmez.")) return;
+      getir("/api/siparis-satisa-kapat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          firma: oturum.firma,
+          donem: oturum.donem,
+          ind,
+        }),
+      }).then(() => {
+        document.getElementById("siparislerDurumYazi").textContent = (no || "Sipariş") + " satışa kapatıldı.";
+        return siparislerYukle();
+      }).catch((error) => {
+        document.getElementById("siparislerDurumYazi").textContent = error.message;
+      });
     };
     document.getElementById("siparislerIptal").onclick = (event) => {
       event.stopPropagation();
