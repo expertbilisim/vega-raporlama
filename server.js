@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.43";
+const UYGULAMA_SURUM = "1.2.44";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -436,7 +436,251 @@ function psSqlHazirla(sql, mod) {
   return { sql: temiz, sarmal: tek ? "nesne" : "dizi" };
 }
 
-function psCalistir(sql, mod) {
+function bekleDosya(yol, ms, child) {
+  return new Promise((resolve, reject) => {
+    const bas = Date.now();
+    const bak = () => {
+      try {
+        if (existsSync(yol)) {
+          resolve(readFileSync(yol, "utf8").replace(/\u0000/g, ""));
+          return;
+        }
+      } catch { /* dosya henüz hazır değil */ }
+      if (child && child.exitCode !== null) {
+        reject(new Error("SQL bağlantısı kapandı"));
+        return;
+      }
+      if (Date.now() - bas >= ms) {
+        reject(new Error("SQL zaman aşımı"));
+        return;
+      }
+      setTimeout(bak, 25);
+    };
+    bak();
+  });
+}
+
+function sqlBaglantilari() {
+  const baglar = [];
+  if (link.user && !link.integrated) {
+    baglar.push(`Server=${link.server};Database=${link.database};User ID=${link.user};Password=${link.password};TrustServerCertificate=True`);
+  }
+  baglar.push(`Server=${link.server};Database=${link.database};Integrated Security=True;TrustServerCertificate=True`);
+  return baglar;
+}
+
+function sqlIsciBetik() {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$kuyruk = $args[0]",
+    "$utf8 = New-Object System.Text.UTF8Encoding $false",
+    "function HataMetni($err) {",
+    "  $ex = $err.Exception",
+    "  $mesajlar = New-Object System.Collections.Generic.List[string]",
+    "  while ($ex) {",
+    "    if ($ex.Errors) { foreach ($e in $ex.Errors) { if ($e.Message) { $mesajlar.Add($e.Message) } } }",
+    "    elseif ($ex.Message) { $mesajlar.Add($ex.Message) }",
+    "    $ex = $ex.InnerException",
+    "  }",
+    "  if ($mesajlar.Count -eq 0) { $mesajlar.Add([string]$err) }",
+    "  return (($mesajlar | Select-Object -Unique) -join ' ')",
+    "}",
+    "function Yazi($v) {",
+    "  if ($null -eq $v -or $v -is [DBNull]) { return '' }",
+    "  if ($v -is [string]) { return $v }",
+    "  if ($v -is [IFormattable]) { return $v.ToString([Globalization.CultureInfo]::InvariantCulture) }",
+    "  return [string]$v",
+    "}",
+    "Add-Type -AssemblyName System.Data",
+    "$bagYol = Join-Path $kuyruk 'bag.txt'",
+    "$hazirYol = Join-Path $kuyruk 'hazir.txt'",
+    "$aday = [IO.File]::ReadAllLines($bagYol, $utf8)",
+    "$conn = $null",
+    "$sonHata = $null",
+    "foreach ($b64 in $aday) {",
+    "  if (-not $b64) { continue }",
+    "  try {",
+    "    $cs = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($b64.Trim()))",
+    "    $deneme = New-Object System.Data.SqlClient.SqlConnection $cs",
+    "    $deneme.Open()",
+    "    $conn = $deneme",
+    "    break",
+    "  } catch {",
+    "    $sonHata = $_",
+    "    if ($deneme) { $deneme.Dispose() }",
+    "  }",
+    "}",
+    "if (-not $conn) {",
+    "  [IO.File]::WriteAllText($hazirYol, (HataMetni $sonHata), $utf8)",
+    "  exit 1",
+    "}",
+    "[IO.File]::WriteAllText($hazirYol, 'HAZIR', $utf8)",
+    "while (-not (Test-Path (Join-Path $kuyruk 'cik'))) {",
+    "  $istekler = @(Get-ChildItem -Path $kuyruk -Filter *.istek -ErrorAction SilentlyContinue | Sort-Object Name)",
+    "  if ($istekler.Count -eq 0) { Start-Sleep -Milliseconds 15; continue }",
+    "  foreach ($istek in $istekler) {",
+    "    $parca = @([IO.File]::ReadAllText($istek.FullName, $utf8) -split '\\r?\\n')",
+    "    Remove-Item $istek.FullName -Force -ErrorAction SilentlyContinue",
+    "    $sarmal = $parca[0].Trim()",
+    "    $sqlPath = $parca[1].Trim()",
+    "    $outPath = $parca[2].Trim()",
+    "    $errPath = $parca[3].Trim()",
+    "    $durumPath = $parca[4].Trim()",
+    "    try {",
+    "      if ($conn.State -ne 'Open') { $conn.Open() }",
+    "      $reset = $conn.CreateCommand()",
+    "      $reset.CommandTimeout = 30",
+    "      $reset.CommandText = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED;'",
+    "      [void]$reset.ExecuteNonQuery()",
+    "      $cmd = $conn.CreateCommand()",
+    "      $cmd.CommandTimeout = 180",
+    "      $cmd.CommandText = [IO.File]::ReadAllText($sqlPath, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)",
+    "      $reader = $cmd.ExecuteReader()",
+    "      while ($reader.FieldCount -eq 0 -and $reader.NextResult()) { }",
+    "      $satirlar = New-Object System.Collections.Generic.List[object]",
+    "      $sb = New-Object System.Text.StringBuilder",
+    "      if ($reader.FieldCount -gt 0) {",
+    "        while ($reader.Read()) {",
+    "          if ($sarmal -eq 'bayt') {",
+    "            if (-not $reader.IsDBNull(0)) {",
+    "              $ham = $reader.GetValue(0)",
+    "              if ($ham -is [byte[]]) { [void]$sb.Append([Convert]::ToBase64String($ham)) }",
+    "            }",
+    "            break",
+    "          }",
+    "          if ($sarmal -eq 'satir') {",
+    "            $hucre = New-Object System.Collections.Generic.List[string]",
+    "            for ($i = 0; $i -lt $reader.FieldCount; $i++) {",
+    "              if ($reader.IsDBNull($i)) { $hucre.Add('') } else { $hucre.Add((Yazi $reader.GetValue($i))) }",
+    "            }",
+    "            [void]$sb.AppendLine(($hucre -join '|'))",
+    "          } else {",
+    "            $row = [ordered]@{}",
+    "            for ($i = 0; $i -lt $reader.FieldCount; $i++) {",
+    "              $ad = $reader.GetName($i)",
+    "              if (-not $ad -or $reader.IsDBNull($i)) { continue }",
+    "              $val = $reader.GetValue($i)",
+    "              $sayi = $val -is [byte] -or $val -is [int16] -or $val -is [int] -or $val -is [long] -or $val -is [decimal] -or $val -is [double] -or $val -is [single] -or $val -is [uint16] -or $val -is [uint32] -or $val -is [uint64]",
+    "              if ($val -is [string] -or $val -is [bool] -or $sayi) { $row[$ad] = $val } else { $row[$ad] = (Yazi $val) }",
+    "            }",
+    "            $satirlar.Add($row)",
+    "          }",
+    "        }",
+    "      }",
+    "      $reader.Close()",
+    "      if ($sarmal -eq 'satir' -or $sarmal -eq 'bayt') { $cikti = $sb.ToString() }",
+    "      elseif ($sarmal -eq 'nesne') {",
+    "        if ($satirlar.Count -eq 0) { $cikti = '' } else { $cikti = ConvertTo-Json -InputObject $satirlar[0] -Compress -Depth 4 }",
+    "      } elseif ($satirlar.Count -eq 0) { $cikti = '[]' }",
+    "      else { $cikti = ConvertTo-Json -InputObject $satirlar.ToArray() -Compress -Depth 4 }",
+    "      [IO.File]::WriteAllText($outPath, $cikti, $utf8)",
+    "      [IO.File]::WriteAllText($durumPath, 'OK', $utf8)",
+    "    } catch {",
+    "      try { $reader.Close() } catch {}",
+    "      try { if ($conn) { $conn.Close() } } catch {}",
+    "      [IO.File]::WriteAllText($errPath, (HataMetni $_), $utf8)",
+    "      [IO.File]::WriteAllText($durumPath, 'ERR', $utf8)",
+    "    }",
+    "  }",
+    "}",
+    "try { $conn.Close() } catch {}",
+  ].join("\r\n");
+}
+
+let sqlIsci = null;
+let sqlIsciKuyruk = Promise.resolve();
+let sqlIsciSira = 0;
+
+function sqlIsciKapat() {
+  const eski = sqlIsci;
+  sqlIsci = null;
+  if (!eski) return;
+  try { writeFileSync(join(eski.klasor, "cik"), "1"); } catch { /* klasör yok */ }
+  try { eski.child.kill(); } catch { /* süreç kapalı */ }
+}
+
+function sqlIsciAc() {
+  if (process.platform !== "win32") return null;
+  if (sqlIsci && sqlIsci.child.exitCode === null && !sqlIsci.child.killed && !sqlIsci.hata) return sqlIsci;
+  const id = randomBytes(6).toString("hex");
+  const klasor = join(tmpdir(), `vega-isci-${id}`);
+  mkdirSync(klasor, { recursive: true });
+  const ps1 = join(klasor, "isci.ps1");
+  const hazirDosya = join(klasor, "hazir.txt");
+  writeFileSync(ps1, Buffer.from(`\uFEFF${sqlIsciBetik()}`, "utf16le"));
+  const b64 = (value) => Buffer.from(String(value), "utf16le").toString("base64");
+  writeFileSync(join(klasor, "bag.txt"), sqlBaglantilari().map(b64).join("\n"), "utf8");
+  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, klasor], {
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  const kayit = { child, klasor, hazirDosya, hata: false, hazir: null };
+  sqlIsci = kayit;
+  child.on("exit", () => {
+    if (sqlIsci === kayit) sqlIsci = null;
+  });
+  kayit.hazir = bekleDosya(hazirDosya, 20000, child).then((metin) => {
+    if (!/HAZIR/.test(metin)) {
+      kayit.hata = true;
+      try { child.kill(); } catch { /* süreç kapalı */ }
+      throw new Error((metin || "SQL bağlantısı açılmadı").slice(0, 400));
+    }
+  }).catch((error) => {
+    kayit.hata = true;
+    try { child.kill(); } catch { /* süreç kapalı */ }
+    throw error;
+  });
+  kayit.hazir.catch(() => {});
+  return kayit;
+}
+
+async function sqlIsciBir(hazir) {
+  const kayit = sqlIsciAc();
+  if (!kayit) throw new Error("SQL işçisi yok");
+  await kayit.hazir;
+  if (kayit !== sqlIsci || kayit.hata) throw new Error("SQL bağlantısı kapandı");
+  const id = String(++sqlIsciSira).padStart(6, "0");
+  const kok = join(kayit.klasor, id);
+  const sqlDosya = `${kok}.sql`;
+  const outDosya = `${kok}.out`;
+  const errDosya = `${kok}.err`;
+  const durumDosya = `${kok}.durum`;
+  const istekGecici = join(kayit.klasor, `${id}.tmp`);
+  const istekDosya = join(kayit.klasor, `${id}.istek`);
+  writeFileSync(sqlDosya, Buffer.from(`\uFEFF${hazir.sql}`, "utf16le"));
+  writeFileSync(istekGecici, [hazir.sarmal, sqlDosya, outDosya, errDosya, durumDosya].join("\n"), "utf8");
+  renameSync(istekGecici, istekDosya);
+  let durum = "";
+  try {
+    try {
+      durum = await bekleDosya(durumDosya, 190000, kayit.child);
+    } catch (error) {
+      kayit.hata = true;
+      try { kayit.child.kill(); } catch { /* süreç kapalı */ }
+      throw error;
+    }
+    if (!/OK/.test(durum)) {
+      let mesaj = "";
+      try { mesaj = readFileSync(errDosya, "utf8").replace(/\u0000/g, "").trim(); } catch { /* hata dosyası yok */ }
+      const error = new Error((mesaj || "SQL sorgusu çalışmadı").slice(0, 400));
+      error.sqlMesaj = true;
+      throw error;
+    }
+    return readFileSync(outDosya);
+  } finally {
+    for (const dosya of [sqlDosya, outDosya, errDosya, durumDosya, istekDosya]) {
+      try { unlinkSync(dosya); } catch { /* geçici dosya silinemedi */ }
+    }
+  }
+}
+
+function sqlIsciCalistir(hazir) {
+  const calis = sqlIsciKuyruk.then(() => sqlIsciBir(hazir));
+  sqlIsciKuyruk = calis.then(() => {}, () => {});
+  return calis;
+}
+
+function psBirKerelik(sql, mod) {
   const hazir = psSqlHazirla(sql, mod);
   const id = randomBytes(8).toString("hex");
   const kok = join(tmpdir(), `vega-${id}`);
@@ -565,6 +809,19 @@ function psCalistir(sql, mod) {
   }).finally(sil);
 }
 
+
+async function psCalistir(sql, mod) {
+  const hazir = psSqlHazirla(sql, mod);
+  if (process.platform === "win32") {
+    try {
+      return await sqlIsciCalistir(hazir);
+    } catch (error) {
+      if (error && error.sqlMesaj) throw error;
+    }
+  }
+  return psBirKerelik(sql, mod);
+}
+
 function sorguMetni(buffer) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(String(buffer ?? ""), "utf8");
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString("utf16le");
@@ -595,7 +852,7 @@ function queryLines(sql) {
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("(") && line.includes("|"));
   const ps = () => psCalistir(sql, "lines").then((stdout) => ayikla(sorguMetni(stdout)), sorguHatasi);
-  if (!SQLCMD) return ps();
+  if (process.platform === "win32" || !SQLCMD) return ps();
   return sqlCalistir(sql, ["-h", "-1", "-s", "|", "-w", "65535", "-y", "400", "-Y", "400"]).then(({ stdout }) => {
     return ayikla(decodeSql(stdout));
   }).catch(() => ps());
@@ -750,29 +1007,59 @@ const SATISA_KAPAT = [
   { donemYil: 2026, belge: "A0000009", tarih: "2021-03-31", firmaKod: "CARTI02", firmaAd: "ARTI 1" },
 ];
 
+function donemYilSec(degerler) {
+  for (const deger of degerler) {
+    const n = Number(String(deger || "").trim()) || 0;
+    if (n >= 1990 && n <= 2100) return n;
+  }
+  return 0;
+}
+
 async function donemYili(firma, donem) {
   const no = Number(donem) || 0;
+  const firmaNo = Number(firma) || 0;
+  if (!no || !firmaNo) return 0;
+  const anahtar = "dy:" + firmaNo + ":" + no;
+  if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
+  let yil = 0;
   try {
-    if (await nesneVar("TBLDONEM")) {
-      const kolonlar = await kolonKumesi("TBLDONEM");
-      const yilKolon = ["DONEM", "YIL"].find((ad) => kolonlar.has(ad));
-      const noKolon = ["IND", "DONEMNO"].find((ad) => kolonlar.has(ad));
-      const firmaKolon = ["FIND", "FIRMANO", "FIRMA"].find((ad) => kolonlar.has(ad));
-      if (yilKolon && noKolon) {
-        const whereFirma = firmaKolon ? `AND ${firmaKolon} = ${Number(firma) || 0}` : "";
-        const lines = await queryLines(`
+    const lines = await queryLines(`
 SET NOCOUNT ON;
-SELECT N'y', CAST(${yilKolon} AS varchar(8))
-FROM TBLDONEM
-WHERE ${noKolon} = ${no}
-  ${whereFirma};
+IF OBJECT_ID(N'dbo.TBLDONEM', N'U') IS NULL
+BEGIN
+  SELECT N'y', N'0', N'0', N'0', N'0', N'0';
+END
+ELSE
+BEGIN
+  DECLARE @noCol sysname = CASE
+    WHEN COL_LENGTH(N'dbo.TBLDONEM', N'IND') IS NOT NULL THEN N'IND'
+    WHEN COL_LENGTH(N'dbo.TBLDONEM', N'DONEMNO') IS NOT NULL THEN N'DONEMNO'
+    ELSE N'' END;
+  DECLARE @firmaCol sysname = CASE
+    WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIND') IS NOT NULL THEN N'FIND'
+    WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIRMANO') IS NOT NULL THEN N'FIRMANO'
+    WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIRMA') IS NOT NULL THEN N'FIRMA'
+    ELSE N'' END;
+  IF @noCol = N''
+    SELECT N'y', N'0', N'0', N'0', N'0', N'0';
+  ELSE
+  BEGIN
+    DECLARE @sql nvarchar(max) = N'SELECT N''y'''
+      + CASE WHEN COL_LENGTH(N'dbo.TBLDONEM', N'YIL') IS NOT NULL THEN N', CAST(ISNULL(YIL, 0) AS varchar(12))' ELSE N', N''0''' END
+      + CASE WHEN COL_LENGTH(N'dbo.TBLDONEM', N'DONEMYIL') IS NOT NULL THEN N', CAST(ISNULL(DONEMYIL, 0) AS varchar(12))' ELSE N', N''0''' END
+      + CASE WHEN COL_LENGTH(N'dbo.TBLDONEM', N'YILI') IS NOT NULL THEN N', CAST(ISNULL(YILI, 0) AS varchar(12))' ELSE N', N''0''' END
+      + CASE WHEN COL_LENGTH(N'dbo.TBLDONEM', N'MALIYIL') IS NOT NULL THEN N', CAST(ISNULL(MALIYIL, 0) AS varchar(12))' ELSE N', N''0''' END
+      + CASE WHEN COL_LENGTH(N'dbo.TBLDONEM', N'DONEM') IS NOT NULL THEN N', CAST(ISNULL(DONEM, 0) AS varchar(12))' ELSE N', N''0''' END
+      + N' FROM dbo.TBLDONEM WHERE ' + QUOTENAME(@noCol) + N' = ${no}'
+      + CASE WHEN @firmaCol <> N'' THEN N' AND ' + QUOTENAME(@firmaCol) + N' = ${firmaNo}' ELSE N'' END;
+    EXEC sp_executesql @sql;
+  END
+END
 `);
-        const yil = Number((lines[0] || "").split("|")[1]) || 0;
-        if (yil >= 1990 && yil <= 2100) return yil;
-      }
-    }
-  } catch { /* dönem yılı tablodan okunamadı */ }
-  return no >= 1990 && no <= 2100 ? no : 0;
+    yil = donemYilSec((lines[0] || "").split("|").slice(1));
+  } catch { /* bu firma ve dönem TBLDONEM satırından okunamadı */ }
+  semaOnbellek.set(anahtar, yil);
+  return yil;
 }
 
 async function acikSatislariKapat(firma, donem, yil) {
@@ -1567,7 +1854,31 @@ FROM sys.tables;
   return sonuc;
 }
 
+function modelCevap(secim, algilanan) {
+  const kod = secim || algilanan || "arctos";
+  const alg = algilanan || kod;
+  return {
+    secim: kod,
+    algilanan: alg,
+    kod,
+    ad: MODEL_AD[kod] || kod,
+    algilananAd: MODEL_AD[alg] || alg,
+    veritabani: link.database || "",
+  };
+}
+
+let a5Okuma = false;
+let modelDurum = "yok";
+
+function modelKayitliCevap() {
+  const kayitli = modelSecimOku();
+  if (kayitli !== "vegawina5" && kayitli !== "arctos") return null;
+  return modelCevap(kayitli, kayitli);
+}
+
 async function vegaModel() {
+  const hazir = modelKayitliCevap();
+  if (hazir) return hazir;
   const alg = await modelAlgila();
   let secim = modelSecimOku();
   if (!secim) {
@@ -1734,17 +2045,14 @@ ORDER BY ${yilKolon}, ${noKolon};
           const p = line.split("|");
           if ((p[0] || "").trim() !== "d") continue;
           const no = Number((p[1] || "").trim()) || 0;
-          const yil = Number((p[2] || "").trim()) || 0;
-          if (no) liste.push({ no, yil: yil || no });
+          const yil = donemYilSec([(p[2] || "").trim()]);
+          if (no && yil) liste.push({ no, yil });
         }
       }
     }
   } catch { /* dönem tablosu okunamadı */ }
-  if (liste.length) return donemleriIsaretle(firmaNo, liste);
-  const harita = await vegaTabloHaritasi();
-  const donemler = harita.get(Number(firmaNo))?.donemler || new Set();
-  const yedek = [...donemler].filter(Boolean).sort((a, b) => a - b).map((no) => ({ no, yil: no }));
-  return donemleriIsaretle(firmaNo, yedek);
+  if (!liste.length) return [];
+  return donemleriIsaretle(firmaNo, liste);
 }
 
 function girisKilitIfadesi(kod) {
@@ -1961,6 +2269,303 @@ function kullanicilariGetir() {
   return kullaniciOnbellek.ucus || Promise.resolve([]);
 }
 
+function tsqlMetin(sql) {
+  return "N'" + String(sql).replace(/'/g, "''") + "'";
+}
+
+function girisIfadeSec(tablo, adaylar, ifadeKur, bos) {
+  const parca = adaylar.map((ad) => {
+    const temiz = String(ad).replace(/[^\w]/g, "");
+    return `WHEN COL_LENGTH(N'dbo.${tablo}', N'${temiz}') IS NOT NULL THEN ${tsqlMetin(ifadeKur(temiz))}`;
+  });
+  return `CASE ${parca.join(" ")} ELSE ${tsqlMetin(bos)} END`;
+}
+
+function girisYaziIfade(ad) {
+  return `REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(CAST(${ad} AS nvarchar(200)), N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
+}
+
+function girisYaziSec(tablo, adaylar) {
+  return girisIfadeSec(tablo, adaylar, girisYaziIfade, "N''");
+}
+
+function girisSayiSec(tablo, adaylar) {
+  return girisIfadeSec(tablo, adaylar, (ad) => `CAST(ISNULL(${ad}, 0) AS nvarchar(12))`, "N'0'");
+}
+
+function girisPaketSql(firmaNo, a5Bilinen) {
+  const firma = Number(firmaNo) || 0;
+  const a5 = a5Bilinen === true ? 1 : a5Bilinen === false ? 0 : -1;
+  const firmaAlan = [
+    girisSayiSec("TBLFIRMA", ["IND"]),
+    girisYaziSec("TBLFIRMA", ["KOD", "FIRMAKODU"]),
+    girisYaziSec("TBLFIRMA", ["KISAAD", "KISAADI", "FIRMAADI", "UNVAN"]),
+    girisYaziSec("TBLFIRMA", ["AD1", "AD", "FIRMAADI", "UNVAN"]),
+    girisSayiSec("TBLFIRMA", ["AKTIFDONEM"]),
+    girisYaziSec("TBLFIRMA", ["TELEFON1", "TELEFON", "TEL1", "TEL"]),
+    girisYaziSec("TBLFIRMA", ["TELEFON2", "TEL2", "GSM", "CEPTEL", "CEP"]),
+    girisYaziSec("TBLFIRMA", ["MAHALLE"]),
+    girisYaziSec("TBLFIRMA", ["CADDE"]),
+    girisYaziSec("TBLFIRMA", ["SOKAK"]),
+    girisYaziSec("TBLFIRMA", ["APARTMANADI"]),
+    girisYaziSec("TBLFIRMA", ["APARTMANNO"]),
+    girisYaziSec("TBLFIRMA", ["DAIRE"]),
+    girisYaziSec("TBLFIRMA", ["POSTAKODU"]),
+    girisYaziSec("TBLFIRMA", ["ILCE"]),
+    girisYaziSec("TBLFIRMA", ["SEHIR", "IL"]),
+    girisYaziSec("TBLFIRMA", ["MAIL", "EMAIL", "EPOSTA"]),
+    girisYaziSec("TBLFIRMA", ["WEBSITE", "WEB"]),
+    girisYaziSec("TBLFIRMA", ["YETKILI", "YETKILIADI", "YETKILI1"]),
+    girisYaziSec("TBLFIRMA", ["VERGINO", "VERGI_NO", "VKN", "TCKIMLIKNO"]),
+    girisYaziSec("TBLFIRMA", ["VERGIDAIRESI", "VERGIDAIRE", "VERGI_DAIRESI"]),
+    girisYaziSec("TBLFIRMA", ["FIRMAADI", "UNVAN", "AD1", "AD"]),
+  ].join("\n    + N', ' + ");
+  const firmBlok = (tablo) => `
+IF OBJECT_ID(N'dbo.${tablo}', N'U') IS NOT NULL
+   AND COL_LENGTH(N'dbo.${tablo}', N'IND') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM #giris WHERE c0 = N'f')
+BEGIN
+  SET @sql = N'INSERT INTO #giris (c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22) SELECT N''f'', '
+    + ${firmaAlan.split("TBLFIRMA").join(tablo)}
+    + N' FROM dbo.${tablo} ORDER BY IND';
+  EXEC sp_executesql @sql;
+END`;
+  const subeBlok = (tablo) => `
+IF OBJECT_ID(N'dbo.${tablo}', N'U') IS NOT NULL
+   AND COL_LENGTH(N'dbo.${tablo}', N'IND') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM #giris WHERE c0 = N's')
+BEGIN
+  SET @sql = N'INSERT INTO #giris (c0,c1,c2) SELECT N''s'', '
+    + ${girisSayiSec(tablo, ["IND"])}
+    + N', ' + ${girisYaziSec(tablo, ["SUBEAD", "SUBEADI", "AD", "ADI", "ACIKLAMA"])}
+    + N' FROM dbo.${tablo} ORDER BY IND';
+  EXEC sp_executesql @sql;
+END`;
+  return `
+SET NOCOUNT ON;
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+IF OBJECT_ID(N'tempdb..#giris') IS NOT NULL DROP TABLE #giris;
+CREATE TABLE #giris (
+  sira int IDENTITY(1,1) PRIMARY KEY,
+  c0 nvarchar(12) NOT NULL,
+  c1 nvarchar(400) NULL, c2 nvarchar(400) NULL, c3 nvarchar(400) NULL, c4 nvarchar(400) NULL,
+  c5 nvarchar(400) NULL, c6 nvarchar(400) NULL, c7 nvarchar(400) NULL, c8 nvarchar(400) NULL,
+  c9 nvarchar(400) NULL, c10 nvarchar(400) NULL, c11 nvarchar(400) NULL, c12 nvarchar(400) NULL,
+  c13 nvarchar(400) NULL, c14 nvarchar(400) NULL, c15 nvarchar(400) NULL, c16 nvarchar(400) NULL,
+  c17 nvarchar(400) NULL, c18 nvarchar(400) NULL, c19 nvarchar(400) NULL, c20 nvarchar(400) NULL,
+  c21 nvarchar(400) NULL, c22 nvarchar(400) NULL
+);
+DECLARE @firma int = ${firma};
+DECLARE @a5 int = ${a5};
+DECLARE @baslik int = 0;
+DECLARE @duz int = 0;
+DECLARE @sql nvarchar(max);
+IF @a5 < 0
+BEGIN
+  SELECT
+    @baslik = SUM(CASE WHEN t.name LIKE N'%TBLSATFATBASLIK' THEN 1 ELSE 0 END),
+    @duz = SUM(CASE WHEN t.name LIKE N'%TBLSATFAT' AND t.name NOT LIKE N'%BASLIK' AND t.name NOT LIKE N'%HAREKET' AND t.name NOT LIKE N'%LINKS%' THEN 1 ELSE 0 END)
+  FROM sys.tables t;
+  SET @baslik = ISNULL(@baslik, 0);
+  SET @duz = ISNULL(@duz, 0);
+  IF (@baslik > 0 AND @duz = 0) OR (@baslik > @duz) SET @a5 = 1 ELSE SET @a5 = 0;
+END
+INSERT INTO #giris (c0, c1, c2) VALUES (N'm', CAST(@baslik AS nvarchar(12)), CAST(@duz AS nvarchar(12)));
+IF OBJECT_ID(N'dbo.TBLUSERS', N'U') IS NOT NULL
+BEGIN
+  SET @sql = N'INSERT INTO #giris (c0,c1,c2,c3,c4,c5,c6) SELECT N''u'', '
+    + ${girisYaziSec("TBLUSERS", ["USERNAME"])}
+    + N', ' + ${girisYaziSec("TBLUSERS", ["AD"])}
+    + N', ' + ${girisYaziSec("TBLUSERS", ["SOYAD"])}
+    + N', ' + ${girisSayiSec("TBLUSERS", ["FIRMA"])}
+    + N', ' + ${girisSayiSec("TBLUSERS", ["DONEM"])}
+    + N', ' + ${girisIfadeSec("TBLUSERS", ["SIFRE"], (ad) => `CASE WHEN NULLIF(LTRIM(RTRIM(ISNULL(${ad}, N''))), N'') IS NULL THEN N'0' ELSE N'1' END`, "N'0'")}
+    + N' FROM dbo.TBLUSERS '
+    + CASE WHEN COL_LENGTH(N'dbo.TBLUSERS', N'USERNAME') IS NOT NULL
+        THEN N'WHERE ISNULL(USERNAME, N'''') <> N'''' ORDER BY USERNAME'
+        ELSE N'ORDER BY IND' END;
+  EXEC sp_executesql @sql;
+END
+${firmBlok("TBLFIRMA")}
+${firmBlok("TBLFIRM")}
+IF OBJECT_ID(N'dbo.TBLDONEM', N'U') IS NOT NULL
+   AND (COL_LENGTH(N'dbo.TBLDONEM', N'IND') IS NOT NULL OR COL_LENGTH(N'dbo.TBLDONEM', N'DONEMNO') IS NOT NULL)
+   AND (
+     COL_LENGTH(N'dbo.TBLDONEM', N'YIL') IS NOT NULL
+     OR COL_LENGTH(N'dbo.TBLDONEM', N'DONEMYIL') IS NOT NULL
+     OR COL_LENGTH(N'dbo.TBLDONEM', N'YILI') IS NOT NULL
+     OR COL_LENGTH(N'dbo.TBLDONEM', N'MALIYIL') IS NOT NULL
+     OR COL_LENGTH(N'dbo.TBLDONEM', N'DONEM') IS NOT NULL
+   )
+BEGIN
+  SET @sql = N'INSERT INTO #giris (c0,c1,c2,c3,c4,c5,c6) SELECT N''d'', '
+    + ${girisSayiSec("TBLDONEM", ["IND", "DONEMNO"])}
+    + N', ' + ${girisSayiSec("TBLDONEM", ["YIL"])}
+    + N', ' + ${girisSayiSec("TBLDONEM", ["DONEMYIL"])}
+    + N', ' + ${girisSayiSec("TBLDONEM", ["YILI"])}
+    + N', ' + ${girisSayiSec("TBLDONEM", ["MALIYIL"])}
+    + N', ' + ${girisSayiSec("TBLDONEM", ["DONEM"])}
+    + N' FROM dbo.TBLDONEM '
+    + CASE
+        WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIND') IS NOT NULL THEN N'WHERE FIND = ${firma} '
+        WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIRMANO') IS NOT NULL THEN N'WHERE FIRMANO = ${firma} '
+        WHEN COL_LENGTH(N'dbo.TBLDONEM', N'FIRMA') IS NOT NULL THEN N'WHERE FIRMA = ${firma} '
+        ELSE N''
+      END
+    + N'ORDER BY 3, 2';
+  EXEC sp_executesql @sql;
+END
+INSERT INTO #giris (c0, c1, c2)
+SELECT DISTINCT N'h', d.c1, N'1'
+FROM #giris d
+WHERE d.c0 = N'd'
+  AND EXISTS (
+    SELECT 1
+    FROM sys.partitions p
+    JOIN sys.tables t ON t.object_id = p.object_id
+    WHERE p.index_id IN (0, 1)
+      AND p.rows > 0
+      AND t.name IN (
+        N'F' + RIGHT(N'0000' + CAST(@firma AS nvarchar(10)), 4) + N'D' + RIGHT(N'0000' + LTRIM(RTRIM(d.c1)), 4) + N'TBLSATFATBASLIK',
+        N'F' + RIGHT(N'0000' + CAST(@firma AS nvarchar(10)), 4) + N'D' + RIGHT(N'0000' + LTRIM(RTRIM(d.c1)), 4) + N'TBLPSATFATBASLIK',
+        N'F' + RIGHT(N'0000' + CAST(@firma AS nvarchar(10)), 4) + N'D' + RIGHT(N'0000' + LTRIM(RTRIM(d.c1)), 4) + N'TBLSTOKHAREKETLERI'
+      )
+  );
+${subeBlok(`F${String(firma).padStart(4, "0")}TBLSUBELER`)}
+${subeBlok(`F${String(firma).padStart(4, "0")}TBLSUBE`)}
+${subeBlok("TBLSUBELER")}
+SELECT c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22
+FROM #giris
+ORDER BY sira;
+DROP TABLE #giris;
+`;
+}
+
+function girisFirmaSatir(p) {
+  const parca = (index) => (p[index] || "").trim();
+  const no = Number(parca(1)) || 0;
+  if (!no) return null;
+  const kapi = parca(12);
+  const daire = parca(13);
+  return {
+    no,
+    kod: parca(2),
+    kisaAd: parca(3),
+    ad: parca(4),
+    aktifDonem: Number(parca(5)) || 0,
+    telefon: firmaMetinBirlestir([parca(6), parca(7)]),
+    adres: firmaMetinBirlestir([
+      parca(8), parca(9), parca(10), parca(11),
+      kapi && /^\d/.test(kapi) ? "No: " + kapi : kapi,
+      daire && !/^daire\b/i.test(daire) ? "Daire: " + daire : daire,
+      parca(14), parca(15), parca(16),
+    ]),
+    eposta: parca(17),
+    web: parca(18),
+    yetkili: parca(19),
+    vergiNo: parca(20),
+    vergiDaire: parca(21),
+    unvan: parca(22),
+  };
+}
+
+async function girisPaketOku(firmaNo, a5Bilinen) {
+  const lines = await queryLines(girisPaketSql(firmaNo, a5Bilinen), { modelBekleme: false });
+  const kullanicilar = [];
+  const firmalar = [];
+  const donemler = [];
+  const subeler = [];
+  const dolu = new Set();
+  let alg = null;
+  for (const line of lines) {
+    const p = line.split("|");
+    const tur = (p[0] || "").trim();
+    const parca = (index) => (p[index] || "").trim();
+    if (tur === "u") {
+      const kullanici = parca(1);
+      if (!kullanici) continue;
+      kullanicilar.push({
+        kullanici,
+        ad: parca(2),
+        soyad: parca(3),
+        firma: Number(parca(4)) || 0,
+        donem: Number(parca(5)) || 0,
+        sifreVar: parca(6) === "1" ? 1 : 0,
+      });
+    } else if (tur === "f") {
+      const firma = girisFirmaSatir(p);
+      if (firma) firmalar.push(firma);
+    } else if (tur === "d") {
+      const no = Number(parca(1)) || 0;
+      const yil = donemYilSec([parca(2), parca(3), parca(4), parca(5), parca(6)]);
+      if (no && yil) donemler.push({ no, yil });
+    } else if (tur === "h") {
+      const no = Number(parca(1)) || 0;
+      if (no) dolu.add(no);
+    } else if (tur === "s") {
+      subeler.push({ no: Number(parca(1)) || 0, ad: parca(2) || "MERKEZ" });
+    } else if (tur === "m") {
+      const baslik = Number(parca(1)) || 0;
+      const duz = Number(parca(2)) || 0;
+      alg = { kod: modelKodHesapla(baslik, duz), baslik, duz };
+    }
+  }
+  if (!alg) return null;
+  for (const item of donemler) item.hareket = dolu.has(item.no);
+  return { kullanicilar, firmalar, donemler, subeler, alg, hareketHazir: true };
+}
+
+async function girisPakettenHazirla(tercihFirma) {
+  const tercih = tercihFirma || 101;
+  const kayitli = modelSecimOku();
+  const a5Bilinen = kayitli === "vegawina5" ? true : kayitli === "arctos" ? false : null;
+  const paket = await girisPaketOku(tercih, a5Bilinen);
+  if (!paket) return null;
+  let model;
+  if (kayitli === "vegawina5" || kayitli === "arctos") {
+    a5Okuma = kayitli === "vegawina5";
+    modelDurum = "hazir";
+    model = modelCevap(kayitli, paket.alg && paket.alg.baslik + paket.alg.duz > 0 ? paket.alg.kod : kayitli);
+  } else {
+    if (!modelSecimOku()) modelSecimYaz(paket.alg.kod);
+    semaOnbellek.set("vega-model-alg", paket.alg);
+    const secim = modelSecimOku() || paket.alg.kod;
+    a5Okuma = secim === "vegawina5";
+    modelDurum = "hazir";
+    model = modelCevap(secim, paket.alg.kod);
+  }
+  let firmalar = paket.firmalar;
+  if (!firmalar.length) firmalar = await firmalariGetir().catch(() => []);
+  let firmaNo = tercih;
+  if (!firmalar.some((item) => item.no === firmaNo)) {
+    firmaNo = firmalar.find((item) => item.no === 101)?.no || firmalar[0]?.no || firmaNo;
+  }
+  let donemler = paket.donemler;
+  let subeler = paket.subeler.length ? paket.subeler : [{ no: 1, ad: "MERKEZ" }];
+  if (firmaNo !== tercih || !donemler.length) {
+    if (firmaNo !== tercih) subeler = await subeleriGetir(firmaNo).catch(() => [{ no: 1, ad: "MERKEZ" }]);
+    donemler = await donemleriGetir(firmaNo).catch(() => donemler);
+  }
+  let kullanicilar = paket.kullanicilar;
+  if (kullanicilar.length) {
+    kullaniciOnbellek.veri = kullanicilar;
+    kullaniciOnbellek.zaman = Date.now();
+    kullaniciDosyaYaz(kullanicilar);
+  } else {
+    kullanicilar = await kullanicilariGetir();
+  }
+  return {
+    surum: UYGULAMA_SURUM,
+    ...baglantiOzet(),
+    model,
+    kullanicilar,
+    firmalar,
+    firma: firmaNo,
+    donemler,
+    subeler,
+  };
+}
+
 async function girisOnbilgiGetir(tercihFirma) {
   const anahtar = String(tercihFirma || 0);
   const onceki = girisOnbilgiOnbellek.get(anahtar);
@@ -1989,6 +2594,16 @@ async function girisOnbilgiHazirla(tercihFirma, anahtar) {
     };
   }
   const tercih = tercihFirma || 101;
+  try {
+    const hizli = await girisPakettenHazirla(tercih);
+    if (hizli) {
+      const kayit = { zaman: Date.now(), veri: hizli };
+      girisOnbilgiOnbellek.set(anahtar, kayit);
+      girisOnbilgiOnbellek.set(String(hizli.firma || 0), kayit);
+      if (!tercihFirma) girisOnbilgiOnbellek.set("0", kayit);
+      return hizli;
+    }
+  } catch { /* tek giriş sorgusu olmadı */ }
   const sema = semaTablolari().catch(() => null);
   const [kullanicilar, firmalar, model] = await Promise.all([
     kullanicilariGetir(),
@@ -7197,6 +7812,13 @@ function teklifResimGonder(res, yol, buf) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   try {
+    const girisKim = oturum(req);
+    const girisKatalogu = new Set(["/api/giris", "/api/donemler", "/api/subeler", "/api/firmalar", "/api/giris-onbilgi", "/api/giris-kullanicilar"]);
+    if (girisKim && url.pathname.startsWith("/api/") && !girisKatalogu.has(url.pathname)) {
+      url.searchParams.set("firma", String(girisKim.firma));
+      url.searchParams.set("donem", String(girisKim.donem));
+    }
+
     if (req.method === "GET" && url.pathname === "/api/lisans") {
       let durum;
       if (url.searchParams.get("taze") === "1") {
@@ -7449,8 +8071,10 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
 `);
       const user = rows[0];
       if (!user) return gonder(res, 401, { error: "Kullanıcı adı veya şifre hatalı." });
+      const donemYil = await donemYili(firma, donem);
+      if (!donemYil) return gonder(res, 400, { error: "Seçilen dönem TBLDONEM kaydında yok." });
       const token = randomBytes(24).toString("hex");
-      oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem });
+      oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem, yil: donemYil });
       googleBaglamYaz({ firma, donem });
       lisansFirmaBildir(firma, donem, user.kullanici).catch(() => {});
       gonder(res, 200, {
@@ -7459,6 +8083,7 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
         ad: [user.ad, user.soyad].filter(Boolean).join(" ") || user.kullanici,
         firma,
         donem,
+        donemYil,
         database: link.database,
       });
       return;
@@ -11648,8 +12273,24 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (betik.includes("//B")) sorun.push("gizli vbs");
   if (kuruluBaslatVbsIcerik().includes(', 0, False')) sorun.push("başlatıcı gizli");
   if (!kuruluBaslatVbsIcerik().includes(', 1, False')) sorun.push("başlatıcı görünür değil");
-  if (UYGULAMA_SURUM !== "1.2.43") sorun.push("sürüm");
+  if (UYGULAMA_SURUM !== "1.2.44") sorun.push("sürüm");
   if (!String(acikSatisDisla(2026) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
+  if (donemYilSec([12, 0]) !== 0) sorun.push("dönem numarası yıl oldu");
+  if (donemYilSec(["0", "2026"]) !== 2026) sorun.push("TBLDONEM yılı okunmadı");
+  if (donemYili.toString().includes("return no >= 1990")) sorun.push("yıl yedeği duruyor");
+  if (!donemYili.toString().includes("FROM dbo.TBLDONEM WHERE")) sorun.push("tek TBLDONEM satırı yok");
+  const paket = girisPaketSql(101, true);
+  const tarama = paket.indexOf("FROM sys.tables");
+  const kosul = paket.indexOf("IF @a5 < 0");
+  if (!(paket.includes("DECLARE @a5 int = 1") && kosul >= 0 && tarama > kosul)) sorun.push("bilinen modelde tablo taraması");
+  if (!paket.includes("sys.partitions")) sorun.push("katalog işareti pakette yok");
+  if (girisPaketOku.toString().includes("yil || no")) sorun.push("paket yıl yedeği");
+  if (!sqlIsciBetik().includes("while (-not (Test-Path")) sorun.push("açık bağlantı yok");
+  if (!psCalistir.toString().includes("sqlIsciCalistir")) sorun.push("sorgu yeni bağlantı açıyor");
+  if (!vegaModel.toString().includes("modelKayitliCevap")) sorun.push("bilinen model taranıyor");
+  const html = readFileSync(join(__dirname, "index.html"), "utf8");
+  const yilFn = html.slice(html.indexOf("function oturumDonemYili"), html.indexOf("function donemReferansGun"));
+  if (yilFn.includes("getFullYear")) sorun.push("takvim yılı yedek");
   if (!satisHareketKaynaklari.toString().includes("donemTablo(firma, donem, \"TBLSTOKHAREKETLERI\")")) sorun.push("seçilen dönem yok");
   if (satisHareketKaynaklari.toString().includes("cariHareketTablolari")) sorun.push("tüm dönemler taranıyor");
   const a5Isaret = donemleriIsaretleA5.toString();
@@ -11697,8 +12338,7 @@ server.listen(PORT, "0.0.0.0", () => {
   const lisansZaman = setInterval(() => { lisansSunucuyaGonder().catch(() => {}); }, 30 * 60 * 1000);
   if (lisansZaman.unref) lisansZaman.unref();
   kullanicilariHazir();
-  semaTablolari().catch(() => {});
-  kullanicilariGetir().catch(() => {});
+  try { sqlIsciAc(); } catch { /* sql işçisi açılmadı */ }
   girisOnbilgiGetir(0).catch(() => {});
   hatirlatmaGorevleriniSenkronize().catch(() => {});
   masaustuUygulamaIlkAcilisGuncelle();

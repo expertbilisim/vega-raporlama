@@ -4783,19 +4783,12 @@
 
     function oturumDonemYili() {
       const kayitli = Number(oturum?.donemYil);
-      if (kayitli >= 1990 && kayitli <= 2100) return kayitli;
-      const no = Number(oturum?.donem);
-      const havuz = donemler.concat(typeof ayarDonemler !== "undefined" && Array.isArray(ayarDonemler) ? ayarDonemler : []);
-      const bulunan = havuz.find((item) => item.no === no);
-      const yil = Number(bulunan?.yil);
-      if (yil >= 1990 && yil <= 2100) return yil;
-      const seciliYil = Number(seciliDonem()?.yil);
-      if (seciliYil >= 1990 && seciliYil <= 2100) return seciliYil;
-      return new Date().getFullYear();
+      return kayitli >= 1990 && kayitli <= 2100 ? kayitli : 0;
     }
 
     function donemReferansGun() {
       const yil = oturumDonemYili();
+      if (!yil) return new Date(NaN);
       const bugun = new Date();
       bugun.setHours(0, 0, 0, 0);
       if (bugun.getFullYear() === yil) return bugun;
@@ -4845,12 +4838,11 @@
     function donemHedef(liste, tercih, firma) {
       const kayitlar = liste || [];
       const tercihKayit = kayitlar.find((item) => item.no === Number(tercih));
-      const yilKayit = kayitlar.find((item) => Number(item.yil) === Number(firma?.aktifDonem));
-      const sonHareket = [...kayitlar].reverse().find((item) => item.hareket);
-      if (tercihKayit && tercihKayit.hareket !== false) return tercihKayit;
-      if (yilKayit?.hareket) return yilKayit;
-      if (sonHareket) return sonHareket;
-      return tercihKayit || yilKayit || kayitlar[kayitlar.length - 1];
+      if (tercihKayit) return tercihKayit;
+      const aktif = Number(firma?.aktifDonem);
+      const yilKayit = kayitlar.find((item) => Number(item.yil) === aktif);
+      if (yilKayit) return yilKayit;
+      return kayitlar.reduce((en, item) => (Number(item.yil) >= Number(en?.yil || 0) ? item : en), null);
     }
 
     function doldurDonem(liste, tercih, firma) {
@@ -5849,7 +5841,10 @@
           firma: body.firma,
           firmalar: [body.firma],
           donem: body.donem,
-          donemYil: Number(seciliDonem()?.yil) || 0,
+          donemYil: Number(body.donemYil) || 0,
+          girisFirma: body.firma,
+          girisDonem: body.donem,
+          girisDonemYil: Number(body.donemYil) || 0,
           firmaYazi: document.getElementById("ozetFirma").value,
           sube: document.getElementById("sube").value || "MERKEZ",
           kasa: document.getElementById("kasa").value || "MERKEZ",
@@ -7078,12 +7073,9 @@ ${"<" + "/script>"}</body></html>`);
 
     function ayarFirmayiUygula() {
       if (!oturum || ayarFirmaDolduruyor) return;
-      const secili = ayarSeciliFirmalar();
-      if (!secili.length) return;
-      const birincilNo = secili.includes(Number(oturum.firma)) ? Number(oturum.firma) : secili[0];
-      const donemNo = Number(document.getElementById("ayarDonem").value);
-      const donem = ayarDonemler.find((item) => item.no === donemNo);
-      if (!donem) return;
+      const birincilNo = Number(oturum.girisFirma || oturum.firma);
+      const donemNo = Number(oturum.girisDonem || oturum.donem);
+      const donemYil = Number(oturum.girisDonemYil || oturum.donemYil) || 0;
       const ad = ayarFirmaAd(ayarFirmalar.find((item) => item.no === birincilNo));
       const oncekiFirma = Number(oturum.firma);
       const oncekiDonem = Number(oturum.donem);
@@ -7091,21 +7083,26 @@ ${"<" + "/script>"}</body></html>`);
         input.checked = Number(input.value) === birincilNo;
       });
       ayarFirmaSinifla();
+      const donemSelect = document.getElementById("ayarDonem");
+      if (donemSelect && [...donemSelect.options].some((option) => Number(option.value) === donemNo)) donemSelect.value = String(donemNo);
+      if (donemSelect) {
+        donemSelect.disabled = true;
+        donemSelect.title = "Girişte seçilen dönem";
+      }
       oturum.firmalar = [birincilNo];
       oturum.firma = birincilNo;
-      oturum.donem = donem.no;
-      oturum.donemYil = Number(donem.yil) || 0;
-      oturum.firmaYazi = ad + (donem.yil ? " - " + donem.yil : "");
+      oturum.donem = donemNo;
+      oturum.donemYil = donemYil;
+      oturum.firmaYazi = ad + (donemYil ? " - " + donemYil : "");
       ayarBasligaYaz();
-      if (oncekiFirma === birincilNo && oncekiDonem === donem.no) return;
+      if (oncekiFirma === birincilNo && oncekiDonem === donemNo) return;
       document.querySelectorAll("#ev .rapor-ekran").forEach((ekran) => { ekran.hidden = true; });
       document.getElementById("menu").hidden = false;
       bugunIslemYukle().catch(() => {});
     }
 
     async function ayarDonemleriDoldur() {
-      const secili = ayarSeciliFirmalar();
-      const no = secili.includes(Number(oturum?.firma)) ? Number(oturum.firma) : (secili[0] || 0);
+      const no = Number(oturum?.girisFirma || oturum?.firma) || 0;
       const firma = ayarFirmalar.find((item) => item.no === no);
       const body = await getir("/api/donemler?firma=" + no);
       ayarDonemler = body.items || [];
@@ -7117,10 +7114,12 @@ ${"<" + "/script>"}</body></html>`);
         option.textContent = String(donem.yil);
         select.appendChild(option);
       }
-      const ayniFirma = oturum && Number(oturum.firma) === no;
-      const hedef = (ayniFirma && ayarDonemler.find((item) => item.no === Number(oturum.donem) && item.hareket !== false))
-        || donemHedef(ayarDonemler, null, firma);
+      const girisDonem = Number(oturum?.girisDonem || oturum?.donem);
+      const hedef = ayarDonemler.find((item) => item.no === girisDonem)
+        || donemHedef(ayarDonemler, girisDonem, firma);
       if (hedef) select.value = String(hedef.no);
+      select.disabled = true;
+      select.title = "Girişte seçilen dönem";
     }
 
     function modelNotYaz(model) {
