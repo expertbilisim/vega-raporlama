@@ -12,7 +12,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3850);
-const UYGULAMA_SURUM = "1.2.45";
+const UYGULAMA_SURUM = "1.2.46";
 const GUNCELLEME_REPO = "expertbilisim/vega-raporlama";
 const guncellemeDurum = {
   durum: "bekliyor",
@@ -1001,7 +1001,7 @@ function sqlMetin(deger) {
   return String(deger || "").replace(/'/g, "''");
 }
 
-// 2026 döneminde açık satış görünen 2021 belgeleri. Satışa kapatılır.
+// Girişteki TBLDONEM yılı dışında kalan bilinen açık satışlar. Satışa kapatılır.
 const SATISA_KAPAT = [
   { donemYil: 2026, belge: "BST2021000000001", tarih: "2021-02-18", firmaKod: "37507962", firmaAd: "BALCI GIDA" },
   { donemYil: 2026, belge: "A0000009", tarih: "2021-03-31", firmaKod: "CARTI02", firmaAd: "ARTI 1" },
@@ -1013,6 +1013,22 @@ function donemYilSec(degerler) {
     if (n >= 1990 && n <= 2100) return n;
   }
   return 0;
+}
+
+function belgeNoYil(belge) {
+  const yazi = String(belge || "").toUpperCase();
+  const es = yazi.match(/(?:^|[^0-9])(20\d{2})(?:[^0-9]|$)/) || yazi.match(/(20\d{2})/);
+  const yil = Number(es?.[1]) || 0;
+  return yil >= 1990 && yil <= 2100 ? yil : 0;
+}
+
+function arti1MarketMi(kod, ad) {
+  const birlesik = String(kod || "") + " " + String(ad || "");
+  const temiz = birlesik
+    .toLocaleUpperCase("tr-TR")
+    .replace(/İ/g, "I")
+    .replace(/İ/g, "I");
+  return /ARTI\s*1/.test(temiz) || /CARTI02/.test(temiz);
 }
 
 async function donemYili(firma, donem) {
@@ -1063,19 +1079,36 @@ END
 }
 
 async function acikSatislariKapat(firma, donem, yil) {
-  const hedefler = SATISA_KAPAT.filter((item) => item.donemYil === yil);
-  if (!hedefler.length) return [];
+  if (!(yil >= 1990 && yil <= 2100)) return [];
   const baslikAd = donemTablo(firma, donem, "TBLALSIPBASLIK");
   const baslik = await nesneVar(baslikAd);
   if (!baslik) return [];
   const kolon = await kolonKumesi(baslik);
   if (!kolon.has("STATUS") || !kolon.has("BELGENO") || !kolon.has("TARIH")) return [];
+  const set = ["STATUS = 1"];
+  if (kolon.has("LADATE")) set.push("LADATE = GETDATE()");
   const kapanan = [];
+
+  // TBLDONEM yılının dışındaki açık satışlar (ör. 2024 Artı1 Market) bu dönemde görünmesin.
+  const eskiYil = await queryLines(`
+SET NOCOUNT ON;
+UPDATE b
+SET ${set.join(", ")}
+FROM ${baslik} b
+WHERE ISNULL(b.IPTAL, 0) = 0
+  AND ISNULL(b.STATUS, 0) = 0
+  AND (
+    b.TARIH IS NULL
+    OR YEAR(b.TARIH) <> ${yil}
+  );
+SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'eski-yil';
+`);
+  if ((Number((eskiYil[0] || "").split("|")[1]) || 0) > 0) kapanan.push("eski-yil");
+
+  const hedefler = SATISA_KAPAT.filter((item) => item.donemYil === yil);
   for (const hedef of hedefler) {
     const belge = sqlMetin(hedef.belge);
     const tarih = sqlMetin(hedef.tarih);
-    const set = ["STATUS = 1"];
-    if (kolon.has("LADATE")) set.push("LADATE = GETDATE()");
     const lines = await queryLines(`
 SET NOCOUNT ON;
 UPDATE b
@@ -1090,16 +1123,73 @@ SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'${belge}';
     const adet = Number((lines[0] || "").split("|")[1]) || 0;
     if (adet > 0) kapanan.push(hedef.belge);
   }
+
+  // Artı1 Market: seçilen TBLDONEM yılı dışındaki açık satışları düş.
+  if (kolon.has("FIRMAADI")) {
+    const artiAdSql = `UPPER(REPLACE(REPLACE(REPLACE(ISNULL(b.FIRMAADI, N''), N'İ', N'I'), N'İ', N'I'), N' ', N''))`;
+    const arti = await queryLines(`
+SET NOCOUNT ON;
+UPDATE b
+SET ${set.join(", ")}
+FROM ${baslik} b
+WHERE ISNULL(b.IPTAL, 0) = 0
+  AND ISNULL(b.STATUS, 0) = 0
+  AND (
+    ${artiAdSql} LIKE N'%ARTI1%'
+    OR ${artiAdSql} LIKE N'%ARTI1MARKET%'
+  )
+  AND (
+    b.TARIH IS NULL
+    OR YEAR(b.TARIH) <> ${yil}
+    OR (
+      PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) > 0
+      AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NOT NULL
+      AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) <> ${yil}
+    )
+  );
+SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'arti1-market';
+`);
+    if ((Number((arti[0] || "").split("|")[1]) || 0) > 0) kapanan.push("arti1-market");
+  }
   return kapanan;
 }
 
-function acikSatisDisla(yil) {
-  if (yil !== 2026) return "";
-  return SATISA_KAPAT.filter((item) => item.donemYil === 2026).map((item) => `
+function donemYilSqlFiltre(yil) {
+  if (!(yil >= 1990 && yil <= 2100)) return "";
+  return `
+  AND b.TARIH IS NOT NULL
+  AND YEAR(b.TARIH) = ${yil}
+  AND (
+    PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) = 0
+    OR TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NULL
+    OR TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) = ${yil}
+  )`;
+}
+
+function acikSatisDisla(yil, cariVar = false) {
+  if (!(yil >= 1990 && yil <= 2100)) return "";
+  const ozel = SATISA_KAPAT.filter((item) => item.donemYil === yil).map((item) => `
   AND NOT (
     RTRIM(b.BELGENO) = N'${sqlMetin(item.belge)}'
     AND CONVERT(date, b.TARIH) = CONVERT(date, N'${sqlMetin(item.tarih)}', 23)
   )`).join("");
+  const adTemiz = (alan) => `UPPER(REPLACE(REPLACE(REPLACE(ISNULL(${alan}, N''), N'İ', N'I'), N'İ', N'I'), N' ', N''))`;
+  const artiAd = `
+  AND NOT (
+    (
+      ${adTemiz("b.FIRMAADI")} LIKE N'%ARTI1%'
+      ${cariVar ? `OR ${adTemiz("c.FIRMAADI")} LIKE N'%ARTI1%' OR UPPER(ISNULL(c.FIRMAKODU, N'')) = N'CARTI02'` : ""}
+    )
+    AND (
+      YEAR(b.TARIH) <> ${yil}
+      OR (
+        PATINDEX(N'%20[0-9][0-9]%', RTRIM(ISNULL(b.BELGENO, N''))) > 0
+        AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) IS NOT NULL
+        AND TRY_CONVERT(int, SUBSTRING(RTRIM(b.BELGENO), PATINDEX(N'%20[0-9][0-9]%', RTRIM(b.BELGENO)), 4)) <> ${yil}
+      )
+    )
+  )`;
+  return ozel + artiAd;
 }
 
 async function satisHareketKaynaklari(firma, donem) {
@@ -8727,12 +8817,11 @@ ORDER BY 2, IND;
       const yon = url.searchParams.get("yon") === "verilen" ? "verilen" : "alinan";
       const durumHam = String(url.searchParams.get("durum") || "acik");
       const durum = ["acik", "kapali", "iptal", "tumu"].includes(durumHam) ? durumHam : "acik";
-      const bas = sqlTarihIfade(url.searchParams.get("bas"));
-      const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
       const istemYil = tamSayi(url.searchParams.get("yil"), 2100);
       let donemYil = await donemYili(firma, donem);
       if (!donemYil && istemYil >= 1990) donemYil = istemYil;
+      if (!donemYil) return gonder(res, 400, { error: "Seçilen dönem TBLDONEM kaydında yok." });
       const kapatilan = await acikSatislariKapat(firma, donem, donemYil);
       const kok = yon === "verilen" ? "TBLVERSIP" : "TBLALSIP";
       const baslik = donemTablo(firma, donem, kok + "BASLIK");
@@ -8742,18 +8831,28 @@ ORDER BY 2, IND;
       const cariVar = await nesneVar(cari);
       const q = ara(url.searchParams.get("q"));
       const like = q ? `%${q}%` : "";
+      let basGun = String(url.searchParams.get("bas") || "").slice(0, 10);
+      let bitGun = String(url.searchParams.get("bit") || "").slice(0, 10);
+      if (donemYil >= 1990) {
+        const yilBas = donemYil + "-01-01";
+        const yilBit = donemYil + "-12-31";
+        if (!basGun || Number(basGun.slice(0, 4)) !== donemYil) basGun = yilBas;
+        if (!bitGun || Number(bitGun.slice(0, 4)) !== donemYil) bitGun = yilBit;
+        if (basGun < yilBas) basGun = yilBas;
+        if (bitGun > yilBit) bitGun = yilBit;
+      }
       const tarihSql = [
-        bas ? `AND b.TARIH >= ${bas}` : "",
-        bit ? `AND b.TARIH < DATEADD(day, 1, ${bit})` : "",
+        basGun ? `AND b.TARIH >= ${sqlTarihIfade(basGun)}` : "",
+        bitGun ? `AND b.TARIH < DATEADD(day, 1, ${sqlTarihIfade(bitGun)})` : "",
       ].join(" ");
-      const donemYilSql = durum === "acik" && donemYil >= 1990 ? `AND YEAR(b.TARIH) = ${donemYil}` : "";
-      const acikDis = durum === "acik" ? acikSatisDisla(donemYil) : "";
+      const donemYilSql = donemYilSqlFiltre(donemYil);
+      const acikDis = durum === "acik" ? acikSatisDisla(donemYil, cariVar) : "";
       const durumSql = durum === "iptal"
-        ? "AND ISNULL(b.IPTAL, 0) = 1"
+        ? `AND ISNULL(b.IPTAL, 0) = 1 ${donemYilSql}`
         : durum === "kapali"
-          ? "AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) <> 0"
+          ? `AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) <> 0 ${donemYilSql}`
           : durum === "tumu"
-            ? ""
+            ? donemYilSql
             : `AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) = 0 ${donemYilSql} ${acikDis}`;
       const parca = [
         "b.BELGENO COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
@@ -12273,12 +12372,18 @@ if (process.argv.includes("--google-senkron-arka")) {
   if (betik.includes("//B")) sorun.push("gizli vbs");
   if (kuruluBaslatVbsIcerik().includes(', 0, False')) sorun.push("başlatıcı gizli");
   if (!kuruluBaslatVbsIcerik().includes(', 1, False')) sorun.push("başlatıcı görünür değil");
-  if (UYGULAMA_SURUM !== "1.2.45") sorun.push("sürüm");
-  if (!String(acikSatisDisla(2026) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
+  if (UYGULAMA_SURUM !== "1.2.46") sorun.push("sürüm");
+  if (!String(acikSatisDisla(2026, true) || "").includes("BST2021000000001")) sorun.push("açık satış kuralı yok");
+  if (!String(acikSatisDisla(2026, true) || "").includes("ARTI")) sorun.push("Artı1 Market kuralı yok");
+  if (!String(donemYilSqlFiltre(2026) || "").includes("YEAR(b.TARIH) = 2026")) sorun.push("yıl filtresi yok");
+  if (belgeNoYil("BST2024000000001") !== 2024) sorun.push("belge yılı okunmadı");
+  if (belgeNoYil("A0000009") !== 0) sorun.push("belge yılı yanlış");
+  if (!arti1MarketMi("CARTI02", "ARTI 1 MARKET")) sorun.push("Artı1 Market tanınmadı");
   if (donemYilSec([12, 0]) !== 0) sorun.push("dönem numarası yıl oldu");
   if (donemYilSec(["0", "2026"]) !== 2026) sorun.push("TBLDONEM yılı okunmadı");
   if (donemYili.toString().includes("return no >= 1990")) sorun.push("yıl yedeği duruyor");
   if (!donemYili.toString().includes("FROM dbo.TBLDONEM WHERE")) sorun.push("tek TBLDONEM satırı yok");
+  if (!acikSatislariKapat.toString().includes("YEAR(b.TARIH) <>")) sorun.push("eski yıl kapatma yok");
   const paket = girisPaketSql(101, true);
   const tarama = paket.indexOf("FROM sys.tables");
   const kosul = paket.indexOf("IF @a5 < 0");
@@ -12291,6 +12396,8 @@ if (process.argv.includes("--google-senkron-arka")) {
   const html = readFileSync(join(__dirname, "index.html"), "utf8");
   const yilFn = html.slice(html.indexOf("function oturumDonemYili"), html.indexOf("function donemReferansGun"));
   if (yilFn.includes("getFullYear")) sorun.push("takvim yılı yedek");
+  if (!html.includes("function siparisArti1Market")) sorun.push("Artı1 Market istemci filtresi yok");
+  if (!html.includes("siparisBelgeYil")) sorun.push("belge yılı istemci filtresi yok");
   if (!satisHareketKaynaklari.toString().includes("donemTablo(firma, donem, \"TBLSTOKHAREKETLERI\")")) sorun.push("seçilen dönem yok");
   if (satisHareketKaynaklari.toString().includes("cariHareketTablolari")) sorun.push("tüm dönemler taranıyor");
   const a5Isaret = donemleriIsaretleA5.toString();
