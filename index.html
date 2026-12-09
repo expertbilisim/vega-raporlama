@@ -15827,15 +15827,28 @@ ${"<" + "/script>"}</body></html>`);
     function siparislerYil() {
       return oturumDonemYili();
     }
+    function siparisBelgeYil(belge) {
+      const yazi = String(belge || "").toUpperCase();
+      const es = yazi.match(/(?:^|[^0-9])(20\d{2})(?:[^0-9]|$)/) || yazi.match(/(20\d{2})/);
+      const yil = Number(es?.[1]) || 0;
+      return yil >= 1990 && yil <= 2100 ? yil : 0;
+    }
+    function siparisArti1Market(satir) {
+      const birlesik = String(satir?.firmaKod || "") + " " + String(satir?.firmaAd || "");
+      const temiz = birlesik.toLocaleUpperCase("tr-TR").replace(/İ/g, "I").replace(/İ/g, "I");
+      return /ARTI\s*1/.test(temiz) || /CARTI02/.test(temiz);
+    }
     function siparisDonemDisi(satir) {
-      const durum = document.getElementById("siparislerDurum").value || "acik";
-      if (durum !== "acik") return false;
       const yil = siparislerYil();
+      if (!(yil >= 1990)) return false;
       const tarih = String(satir.tarih || "").slice(0, 10);
-      const tarihYil = Number(tarih.slice(0, 4));
-      if (tarihYil && yil && tarihYil !== yil) return true;
-      if (yil !== 2026) return false;
+      const tarihYil = Number(tarih.slice(0, 4)) || 0;
+      if (!tarihYil || tarihYil !== yil) return true;
       const belge = String(satir.belgeNo || "").trim().toUpperCase();
+      const belgeYil = siparisBelgeYil(belge);
+      if (belgeYil && belgeYil !== yil) return true;
+      // Artı1 Market eski dönem belgesi, tarih yılı seçilen TBLDONEM yılı olsa bile belge yılı dışarıdaysa düşer.
+      if (siparisArti1Market(satir) && belgeYil && belgeYil !== yil) return true;
       return (belge === "BST2021000000001" && tarih === "2021-02-18")
         || (belge === "A0000009" && tarih === "2021-03-31");
     }
@@ -16115,17 +16128,28 @@ ${"<" + "/script>"}</body></html>`);
     async function siparislerYukle() {
       const no = ++siparislerIstek;
       document.getElementById("siparislerDurumYazi").textContent = "Hazırlanıyor…";
+      const yil = siparislerYil();
+      let basIso = isoGunYazi(document.getElementById("siparislerBas").value) || "";
+      let bitIso = isoGunYazi(document.getElementById("siparislerBit").value) || "";
+      if (yil >= 1990) {
+        const yilBas = yil + "-01-01";
+        const yilBit = yil + "-12-31";
+        if (!basIso || Number(basIso.slice(0, 4)) !== yil) basIso = yilBas;
+        if (!bitIso || Number(bitIso.slice(0, 4)) !== yil) bitIso = yilBit;
+        if (basIso < yilBas) basIso = yilBas;
+        if (bitIso > yilBit) bitIso = yilBit;
+        document.getElementById("siparislerBas").value = basIso;
+        document.getElementById("siparislerBit").value = bitIso;
+      }
       const params = new URLSearchParams({
         firma: String(oturum.firma),
         donem: String(oturum.donem),
-        yil: String(siparislerYil()),
+        yil: String(yil),
         yon: siparislerYon(),
         durum: document.getElementById("siparislerDurum").value || "acik",
       });
-      const bas = isoGunYazi(document.getElementById("siparislerBas").value);
-      const bit = isoGunYazi(document.getElementById("siparislerBit").value);
-      if (bas) params.set("bas", bas);
-      if (bit) params.set("bit", bit);
+      if (basIso) params.set("bas", basIso);
+      if (bitIso) params.set("bit", bitIso);
       const q = document.getElementById("siparislerAra").value.trim();
       if (q) params.set("q", q);
       const body = await getir("/api/siparisler?" + params);
