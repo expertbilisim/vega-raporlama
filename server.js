@@ -264,6 +264,9 @@ function baglantiUygula(yol) {
   link.integrated = okunan.integrated;
   try { semaOnbellek.clear(); } catch { /* şema önbelleği henüz yok */ }
   try { girisOnbilgiOnbellek.clear(); } catch { /* giriş önbelleği henüz yok */ }
+  try { portfoyOnbellek.clear(); } catch { /* portföy önbelleği henüz yok */ }
+  try { altHesapListeOnbellek.clear(); } catch { /* alt hesap önbelleği henüz yok */ }
+  try { a5Okuma = false; modelDurum = "yok"; modelSoz = null; modelSonHata = 0; } catch { /* model henüz okunmadı */ }
 }
 
 function baglantiOzet() {
@@ -575,12 +578,66 @@ function sorguHatasi(error) {
   throw sqlHata(error);
 }
 
-function query(sql) {
-  return psCalistir(sql, "json").then((stdout) => parseJsonMetin(sorguMetni(stdout)), sorguHatasi);
+let a5Okuma = false;
+let katalogKaynak = "sys";
+let modelIcinde = 0;
+let modelDurum = "yok";
+let modelSoz = null;
+let modelSonHata = 0;
+
+async function a5ModelHazir() {
+  if (modelDurum === "hazir") return;
+  if (!modelSoz && modelSonHata && Date.now() - modelSonHata < 30000) return;
+  if (!modelSoz) {
+    modelDurum = "ucus";
+    modelSoz = vegaModel()
+      .then(() => { modelDurum = "hazir"; modelSonHata = 0; })
+      .catch(() => { modelDurum = "yok"; modelSoz = null; modelSonHata = Date.now(); });
+  }
+  await modelSoz;
 }
 
-function queryBytes(sql) {
-  return psCalistir(sql, "bayt").then((stdout) => {
+async function sorguGovdesi(sql) {
+  if (modelIcinde === 0) {
+    modelIcinde += 1;
+    try { await a5ModelHazir(); }
+    finally { modelIcinde -= 1; }
+  }
+  return sqlA5Hazirla(sql);
+}
+
+function sqlA5Hazirla(sql) {
+  const metin = String(sql || "");
+  if (!a5Okuma) return metin;
+  if (/TBLPROFAT/i.test(metin)) return metin;
+  if (/SET\s+TRANSACTION\s+ISOLATION\s+LEVEL/i.test(metin)) return metin;
+  if (/\b(INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|TRUNCATE|ALTER|CREATE|DROP)\b/i.test(metin)) return metin;
+  return "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;\n" + metin;
+}
+
+function katalogYedekHatasi(error) {
+  return /permission|denied|izin|erişim|erisim|yetki|invalid object|geçersiz nesne|gecersiz nesne/i.test(String(error && error.message || ""));
+}
+
+async function katalogSorgu(sysSql, bilgiSql) {
+  if (katalogKaynak === "bilgi") return queryLines(bilgiSql);
+  try {
+    return await queryLines(sysSql);
+  } catch (error) {
+    if (!katalogYedekHatasi(error)) throw error;
+    katalogKaynak = "bilgi";
+    return queryLines(bilgiSql);
+  }
+}
+
+async function query(sql) {
+  const govde = await sorguGovdesi(sql);
+  return psCalistir(govde, "json").then((stdout) => parseJsonMetin(sorguMetni(stdout)), sorguHatasi);
+}
+
+async function queryBytes(sql) {
+  const govde = await sorguGovdesi(sql);
+  return psCalistir(govde, "bayt").then((stdout) => {
     const text = sorguMetni(stdout).replace(/\s+/g, "");
     if (!text) return null;
     const buf = Buffer.from(text, "base64");
@@ -588,36 +645,84 @@ function queryBytes(sql) {
   }, sorguHatasi);
 }
 
-function queryLines(sql) {
+async function queryLines(sql) {
+  const govde = await sorguGovdesi(sql);
   const ayikla = (text) => text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("(") && line.includes("|"));
-  const ps = () => psCalistir(sql, "lines").then((stdout) => ayikla(sorguMetni(stdout)), sorguHatasi);
+  const ps = () => psCalistir(govde, "lines").then((stdout) => ayikla(sorguMetni(stdout)), sorguHatasi);
   if (!SQLCMD) return ps();
-  return sqlCalistir(sql, ["-h", "-1", "-s", "|", "-w", "65535", "-y", "400", "-Y", "400"]).then(({ stdout }) => {
+  return sqlCalistir(govde, ["-h", "-1", "-s", "|", "-w", "65535", "-y", "400", "-Y", "400"]).then(({ stdout }) => {
     return ayikla(decodeSql(stdout));
   }).catch(() => ps());
 }
 
 const semaOnbellek = new Map();
+const portfoyOnbellek = new Map();
+const altHesapListeOnbellek = new Map();
 
-async function nesneVar(ad) {
-  const adlar = (Array.isArray(ad) ? ad : [ad]).map((item) => String(item).replace(/[^\w]/g, "")).filter(Boolean);
-  if (!adlar.length) return "";
-  const anahtar = "n:" + adlar.map((item) => item.toUpperCase()).sort().join(",");
-  if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
+async function semaNesneleriYukle(adlar) {
   const liste = adlar.map((item) => `N'${item}'`).join(", ");
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N'v', o.name
+FROM sys.objects o
+WHERE o.type IN (N'U', N'V') AND o.name IN (${liste});
+`, `
 SET NOCOUNT ON;
 SELECT N'v', TABLE_NAME
 FROM INFORMATION_SCHEMA.TABLES
 WHERE TABLE_NAME IN (${liste});
 `);
   const bulunan = new Set(lines.map((line) => (line.split("|")[1] || "").trim().toUpperCase()));
-  const sonuc = adlar.find((item) => bulunan.has(item.toUpperCase())) || "";
-  semaOnbellek.set(anahtar, sonuc);
-  return sonuc;
+  for (const ad of adlar) {
+    semaOnbellek.set("nv:" + ad.toUpperCase(), bulunan.has(ad.toUpperCase()) ? ad : "");
+  }
+}
+
+async function nesneVar(ad) {
+  const adlar = (Array.isArray(ad) ? ad : [ad]).map((item) => String(item).replace(/[^\w]/g, "")).filter(Boolean);
+  if (!adlar.length) return "";
+  const eksik = adlar.filter((item) => !semaOnbellek.has("nv:" + item.toUpperCase()));
+  if (eksik.length) await semaNesneleriYukle(eksik);
+  return adlar.find((item) => semaOnbellek.get("nv:" + item.toUpperCase())) || "";
+}
+
+async function semaTopluYukle(tablolar) {
+  const adlar = [...new Set((tablolar || []).map((item) => String(item).replace(/[^\w]/g, "")).filter(Boolean))];
+  const eksik = adlar.filter((item) => !semaOnbellek.has("k:" + item.toUpperCase()));
+  if (!eksik.length) return;
+  const liste = eksik.map((item) => `N'${item}'`).join(", ");
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N'c', o.name, c.name, TYPE_NAME(c.system_type_id)
+FROM sys.objects o
+JOIN sys.columns c ON c.object_id = o.object_id
+WHERE o.type IN (N'U', N'V') AND o.name IN (${liste});
+`, `
+SET NOCOUNT ON;
+SELECT N'c', c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE
+FROM INFORMATION_SCHEMA.COLUMNS c
+WHERE c.TABLE_NAME IN (${liste});
+`);
+  const kutular = new Map(eksik.map((item) => [item.toUpperCase(), { ad: item, kolon: new Set(), tipler: new Map() }]));
+  for (const line of lines) {
+    const parca = line.split("|");
+    if ((parca[0] || "").trim() !== "c") continue;
+    const kutu = kutular.get((parca[1] || "").trim().toUpperCase());
+    const kolon = (parca[2] || "").trim().toUpperCase();
+    if (!kutu || !kolon) continue;
+    kutu.kolon.add(kolon);
+    if (!kutu.tipler.has(kolon)) kutu.tipler.set(kolon, (parca[3] || "").trim().toLowerCase());
+  }
+  for (const kutu of kutular.values()) {
+    semaOnbellek.set("k:" + kutu.ad.toUpperCase(), kutu.kolon);
+    semaOnbellek.set("nv:" + kutu.ad.toUpperCase(), kutu.kolon.size ? kutu.ad : "");
+    for (const [kolon, tip] of kutu.tipler) {
+      semaOnbellek.set("t:" + kutu.ad.toUpperCase() + "." + kolon, tip);
+    }
+  }
 }
 
 async function kolonKumesi(tablo) {
@@ -625,15 +730,8 @@ async function kolonKumesi(tablo) {
   if (!ad) return new Set();
   const anahtar = "k:" + ad.toUpperCase();
   if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
-  const lines = await queryLines(`
-SET NOCOUNT ON;
-SELECT N'v', COLUMN_NAME
-FROM INFORMATION_SCHEMA.COLUMNS
-WHERE TABLE_NAME = N'${ad}';
-`);
-  const sonuc = new Set(lines.map((line) => (line.split("|")[1] || "").trim().toUpperCase()));
-  semaOnbellek.set(anahtar, sonuc);
-  return sonuc;
+  await semaTopluYukle([ad]);
+  return semaOnbellek.get(anahtar) || new Set();
 }
 
 function notIfadesi(kolonlar, takma, adaylar) {
@@ -720,12 +818,19 @@ async function satisHareketKaynaklari(firma, donem, basHam, bitHam, yillarHam, f
 async function satisSorguBirlestir(kaynaklar, sorgu) {
   const lines = [];
   let hata = null;
-  for (const kaynak of kaynaklar) {
-    try {
-      const parca = await queryLines(sorgu(kaynak));
-      for (const line of parca) lines.push(line);
-    } catch (error) {
-      hata = error;
+  const boyut = 3;
+  for (let i = 0; i < kaynaklar.length; i += boyut) {
+    const dilim = kaynaklar.slice(i, i + boyut);
+    const parcalar = await Promise.all(dilim.map(async (kaynak) => {
+      try {
+        return { satir: await queryLines(sorgu(kaynak)) };
+      } catch (error) {
+        return { hata: error };
+      }
+    }));
+    for (const parca of parcalar) {
+      if (parca.hata) hata = parca.hata;
+      else for (const line of parca.satir) lines.push(line);
     }
   }
   if (!lines.length && hata) throw hata;
@@ -895,7 +1000,13 @@ function bilancoDengele(blok) {
 async function bilancoMuhasebeHesaplar(firma, donem, bitIfade) {
   const firmaOnek = `F${pad(firma)}`;
   const donemOnek = `F${pad(firma)}D${pad(donem)}`;
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N't', t.name
+FROM sys.tables t
+WHERE t.name LIKE N'${firmaOnek}%'
+  AND (t.name LIKE N'%MUH%' OR t.name LIKE N'%HESAPPLAN%' OR t.name LIKE N'%YEVMIYE%');
+`, `
 SET NOCOUNT ON;
 SELECT N't', TABLE_NAME
 FROM INFORMATION_SCHEMA.TABLES
@@ -1076,7 +1187,12 @@ function firmaTablo(firma, ad) {
 
 async function cariHareketTablolari(firma) {
   const onek = `F${pad(firma)}D`;
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N'v', t.name
+FROM sys.tables t
+WHERE t.name LIKE N'${onek}%TBLCARIHAREKETLERI';
+`, `
 SET NOCOUNT ON;
 SELECT N'v', TABLE_NAME
 FROM INFORMATION_SCHEMA.TABLES
@@ -1110,7 +1226,12 @@ async function kolonTipi(tablo, kolonAd) {
   if (!ad || !alan) return "";
   const anahtar = "t:" + ad.toUpperCase() + "." + alan.toUpperCase();
   if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N't', TYPE_NAME(c.system_type_id)
+FROM sys.columns c
+WHERE c.object_id = OBJECT_ID(N'${ad}') AND c.name = N'${alan}';
+`, `
 SET NOCOUNT ON;
 SELECT N't', DATA_TYPE
 FROM INFORMATION_SCHEMA.COLUMNS
@@ -1134,7 +1255,14 @@ async function altHesapSozluk(firma) {
   const anahtar = "altsoz:" + firma;
   if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
   const onek = `F${pad(firma)}`;
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N't', t.name
+FROM sys.tables t
+WHERE t.name LIKE N'${onek}TBL%'
+  AND t.name NOT LIKE N'${onek}D%'
+  AND (t.name LIKE N'%ALTHESAP%' OR t.name LIKE N'%ALTKART%');
+`, `
 SET NOCOUNT ON;
 SELECT N't', TABLE_NAME
 FROM INFORMATION_SCHEMA.TABLES
@@ -1160,7 +1288,11 @@ WHERE TABLE_NAME LIKE N'${onek}TBL%'
 
 async function cariAltHesapKaynak(firma, donem) {
   const parcalar = [];
-  const sozluk = await altHesapSozluk(firma);
+  const adaylar = CARI_ALT_BELGE.map(([ad]) => donemTablo(firma, donem, ad));
+  const [sozluk] = await Promise.all([
+    altHesapSozluk(firma),
+    semaTopluYukle(adaylar),
+  ]);
   for (const [ad, izahatlar] of CARI_ALT_BELGE) {
     const tablo = await nesneVar(donemTablo(firma, donem, ad));
     if (!tablo) continue;
@@ -1169,18 +1301,23 @@ async function cariAltHesapKaynak(firma, donem) {
     if (!alan || !kolon.has("IND")) continue;
     const tip = await kolonTipi(tablo, alan);
     const sayisal = /int|numeric|decimal|float|real|money/.test(tip);
-    let ifade = `RTRIM(ISNULL(CAST(b.${alan} AS nvarchar(80)), N''))`;
+    let kaynak = `${tablo} b CROSS APPLY (SELECT RTRIM(ISNULL(CAST(b.${alan} AS nvarchar(80)), N'')) AS ALT) x`;
     if (sayisal && sozluk) {
       const parca = [];
-      if (sozluk.kod) parca.push(`RTRIM(ISNULL(CAST(a.${sozluk.kod} AS nvarchar(40)), N''))`);
-      if (sozluk.ad) parca.push(`RTRIM(ISNULL(CAST(a.${sozluk.ad} AS nvarchar(80)), N''))`);
+      if (sozluk.kod) parca.push(`RTRIM(ISNULL(CAST(s.${sozluk.kod} AS nvarchar(40)), N''))`);
+      if (sozluk.ad) parca.push(`RTRIM(ISNULL(CAST(s.${sozluk.ad} AS nvarchar(80)), N''))`);
       const etiket = parca.length === 2
         ? `${parca[0]} + CASE WHEN ${parca[1]} = N'' OR ${parca[1]} = ${parca[0]} THEN N'' ELSE N' · ' + ${parca[1]} END`
         : parca[0];
-      ifade = `ISNULL((SELECT TOP 1 ${etiket} FROM ${sozluk.tablo} a WHERE a.IND = b.${alan}), N'')`;
+      const kilit = a5Okuma ? " WITH (NOLOCK)" : "";
+      kaynak = `${tablo} b${kilit} LEFT JOIN (
+        SELECT s.IND, MAX(${etiket}) AS ETIKET
+        FROM ${sozluk.tablo} s${kilit}
+        GROUP BY s.IND
+      ) a ON a.IND = b.${alan} CROSS APPLY (SELECT ISNULL(a.ETIKET, N'') AS ALT) x`;
     }
     for (const izahat of izahatlar) {
-      parcalar.push(`SELECT ${izahat} AS IZ, b.IND, x.ALT FROM ${tablo} b CROSS APPLY (SELECT ${ifade} AS ALT) x WHERE x.ALT <> N'' AND x.ALT <> N'0'`);
+      parcalar.push(`SELECT ${izahat} AS IZ, b.IND, x.ALT FROM ${kaynak} WHERE x.ALT <> N'' AND x.ALT <> N'0'`);
     }
   }
   return parcalar;
@@ -1216,7 +1353,13 @@ function modelSecimYaz(secim) {
 async function modelAlgila() {
   const anahtar = "vega-model-alg";
   if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N'm',
+  CAST(SUM(CASE WHEN t.name LIKE N'%TBLSATFATBASLIK' THEN 1 ELSE 0 END) AS varchar(12)),
+  CAST(SUM(CASE WHEN t.name LIKE N'%TBLSATFAT' AND t.name NOT LIKE N'%BASLIK' AND t.name NOT LIKE N'%HAREKET' AND t.name NOT LIKE N'%LINKS%' THEN 1 ELSE 0 END) AS varchar(12))
+FROM sys.tables t;
+`, `
 SET NOCOUNT ON;
 SELECT N'm',
   CAST(SUM(CASE WHEN TABLE_NAME LIKE N'%TBLSATFATBASLIK' THEN 1 ELSE 0 END) AS varchar(12)),
@@ -1236,7 +1379,20 @@ WHERE TABLE_TYPE = N'BASE TABLE';
   return sonuc;
 }
 
+let vegaModelUcus = null;
+
 async function vegaModel() {
+  if (vegaModelUcus) return vegaModelUcus;
+  const ucus = vegaModelHazirla();
+  vegaModelUcus = ucus;
+  try {
+    return await ucus;
+  } finally {
+    if (vegaModelUcus === ucus) vegaModelUcus = null;
+  }
+}
+
+async function vegaModelHazirla() {
   const alg = await modelAlgila();
   let secim = modelSecimOku();
   if (!secim) {
@@ -1244,6 +1400,7 @@ async function vegaModel() {
     modelSecimYaz(secim);
   }
   const kod = secim === "otomatik" ? alg.kod : secim;
+  a5Okuma = kod === "vegawina5";
   return {
     secim: kod,
     algilanan: alg.kod,
@@ -1289,7 +1446,12 @@ function firmaMetinBirlestir(parcalar) {
 async function vegaTabloHaritasi() {
   const anahtar = "vega-tablolar";
   if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
-  const lines = await queryLines(`
+  const lines = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N't', t.name
+FROM sys.tables t
+WHERE t.name LIKE N'F[0-9][0-9][0-9][0-9]%';
+`, `
 SET NOCOUNT ON;
 SELECT N't', TABLE_NAME
 FROM INFORMATION_SCHEMA.TABLES
@@ -1422,30 +1584,59 @@ ORDER BY ${yilKolon}, ${noKolon};
   return donemleriIsaretle(firmaNo, yedek);
 }
 
-async function donemleriIsaretle(firmaNo, liste) {
-  if (!liste.length) return liste;
-  const varOlan = [];
-  for (const item of liste) {
-    const tablo = donemTablo(firmaNo, item.no, "TBLSTOKHAREKETLERI");
-    if (await nesneVar(tablo)) varOlan.push({ no: item.no, tablo });
-  }
-  if (!varOlan.length) return liste.map((item) => ({ ...item, hareket: false }));
-  const parcalar = varOlan.map((item) => `
-SELECT ${item.no} AS n,
-  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo} WHERE IZAHAT IN (21, 23, 33)) THEN 1 ELSE 0 END AS h`);
-  try {
-    const lines = await queryLines(`
+async function donemHareketOku(parcalar) {
+  if (!parcalar.length) return new Set();
+  const lines = await queryLines(`
 SET NOCOUNT ON;
 SELECT N'h', CAST(n AS varchar(12)), CAST(h AS varchar(2))
 FROM (
 ${parcalar.join("\nUNION ALL\n")}
 ) x;
 `);
+  const dolu = new Set();
+  for (const line of lines) {
+    const p = line.split("|");
+    if ((p[0] || "").trim() !== "h") continue;
+    if ((p[2] || "").trim() === "1") dolu.add(Number((p[1] || "").trim()));
+  }
+  return dolu;
+}
+
+async function donemleriIsaretle(firmaNo, liste) {
+  if (!liste.length) return liste;
+  const model = await vegaModel().catch(() => null);
+  const a5 = model?.kod === "vegawina5";
+  const hareketAdlari = liste.map((item) => ({ no: item.no, tablo: donemTablo(firmaNo, item.no, "TBLSTOKHAREKETLERI") }));
+  const baslikAdlari = a5
+    ? liste.map((item) => ({ no: item.no, tablo: donemTablo(firmaNo, item.no, "TBLSATFATBASLIK") }))
+    : [];
+  await semaTopluYukle([...hareketAdlari, ...baslikAdlari].map((item) => item.tablo));
+  const hareketVar = [];
+  const baslikVar = [];
+  for (const item of hareketAdlari) {
+    if (await nesneVar(item.tablo)) hareketVar.push(item);
+  }
+  for (const item of baslikAdlari) {
+    if (await nesneVar(item.tablo)) baslikVar.push(item);
+  }
+  if (!hareketVar.length && !baslikVar.length) return liste.map((item) => ({ ...item, hareket: false }));
+  try {
     const dolu = new Set();
-    for (const line of lines) {
-      const p = line.split("|");
-      if ((p[0] || "").trim() !== "h") continue;
-      if ((p[2] || "").trim() === "1") dolu.add(Number((p[1] || "").trim()));
+    if (a5 && baslikVar.length) {
+      const baslikDolu = await donemHareketOku(baslikVar.map((item) => `
+SELECT ${item.no} AS n,
+  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo} WITH (NOLOCK)) THEN 1 ELSE 0 END AS h`));
+      for (const no of baslikDolu) dolu.add(no);
+    }
+    const kalan = a5 && baslikVar.length
+      ? hareketVar.filter((item) => !dolu.has(item.no))
+      : hareketVar;
+    if (kalan.length) {
+      const kilit = a5 ? " WITH (NOLOCK)" : "";
+      const hareketDolu = await donemHareketOku(kalan.map((item) => `
+SELECT ${item.no} AS n,
+  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo}${kilit} WHERE IZAHAT IN (21, 23, 33)) THEN 1 ELSE 0 END AS h`));
+      for (const no of hareketDolu) dolu.add(no);
     }
     return liste.map((item) => ({ ...item, hareket: dolu.has(item.no) }));
   } catch {
@@ -3314,8 +3505,30 @@ function odemeTakvimAnahtar(kayit) {
 }
 
 async function vegawinPortfoyGetir(firmaNo, donemNo, tur, basIfade, bitIfade) {
+  const anahtar = [firmaNo, donemNo, tur, basIfade, bitIfade].join("|");
+  const once = portfoyOnbellek.get(anahtar);
+  if (once && Date.now() - once.zaman < 45000) return once.veri;
+  const veri = await vegawinPortfoySorgula(firmaNo, donemNo, tur, basIfade, bitIfade);
+  portfoyOnbellek.set(anahtar, { zaman: Date.now(), veri });
+  if (portfoyOnbellek.size > 48) {
+    const eski = [...portfoyOnbellek.entries()].sort((a, b) => a[1].zaman - b[1].zaman)[0];
+    if (eski) portfoyOnbellek.delete(eski[0]);
+  }
+  return veri;
+}
+
+async function vegawinPortfoySorgula(firmaNo, donemNo, tur, basIfade, bitIfade) {
   const izahat = { cek: 2, senet: 6, visa: 4 }[tur];
   if (!izahat || !basIfade || !bitIfade) return [];
+  const aday = [
+    donemTablo(firmaNo, donemNo, "TBLCARGIRHAREKET"),
+    donemTablo(firmaNo, donemNo, "TBLCARCIKHAREKET"),
+    firmaTablo(firmaNo, "TBLCARI"),
+    firmaTablo(firmaNo, "TBLBANKALAR"),
+  ];
+  if (tur === "cek") aday.push(donemTablo(firmaNo, donemNo, "TBLCEKGIRIS"), donemTablo(firmaNo, donemNo, "TBLCEKPORTFOY"));
+  if (tur === "senet") aday.push(donemTablo(firmaNo, donemNo, "TBLSENETGIRIS"), donemTablo(firmaNo, donemNo, "TBLSENETPORTFOY"));
+  await semaTopluYukle(aday);
   const hareketAd = await nesneVar(donemTablo(firmaNo, donemNo, "TBLCARGIRHAREKET"));
   if (!hareketAd) return [];
   const kolon = await kolonKumesi(hareketAd);
@@ -3331,7 +3544,7 @@ async function vegawinPortfoyGetir(firmaNo, donemNo, tur, basIfade, bitIfade) {
     : "";
   const temiz = (ifade) => `REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(CAST(${ifade} AS nvarchar(200)), N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
   const senetCikis = tur === "senet" ? cikisAd : "";
-  const parca = (ad, kaynakNo, ekstra) => `
+  const parca = (ad, kaynakNo, ekstra, ekJoin = "") => `
     SELECT
       ${kaynakNo} AS KAYNAK,
       h.VADE AS VADE,
@@ -3345,18 +3558,20 @@ async function vegawinPortfoyGetir(firmaNo, donemNo, tur, basIfade, bitIfade) {
       ${kolon.has("EVRAKNO") ? "CAST(ISNULL(h.EVRAKNO, 0) AS int)" : "CAST(0 AS int)"} AS EVRAKNO,
       ${kolon.has("PORTNO") ? "CAST(ISNULL(h.PORTNO, 0) AS int)" : "CAST(0 AS int)"} AS PORTNO,
       ${kolon.has("STATUS") ? "CAST(ISNULL(h.STATUS, 0) AS int)" : "CAST(0 AS int)"} AS STATUS
-    FROM ${ad} h
-    ${cariAd && kolon.has("FIRMANO") ? `LEFT JOIN ${cariAd} c ON c.IND = h.FIRMANO` : ""}
-    ${bankaAd ? `LEFT JOIN ${bankaAd} b ON b.IND = h.BANKANO` : ""}
-    ${girisAd && portAd && kolon.has("PORTNO") ? `LEFT JOIN ${portAd} p ON p.PORTFOYNO = h.PORTNO LEFT JOIN ${girisAd} g ON g.IND = p.EVRAKNO` : ""}
+    FROM ${ad} h WITH (NOLOCK)
+    ${cariAd && kolon.has("FIRMANO") ? `LEFT JOIN ${cariAd} c WITH (NOLOCK) ON c.IND = h.FIRMANO` : ""}
+    ${bankaAd ? `LEFT JOIN ${bankaAd} b WITH (NOLOCK) ON b.IND = h.BANKANO` : ""}
+    ${girisAd && portAd && kolon.has("PORTNO") ? `LEFT JOIN ${portAd} p WITH (NOLOCK) ON p.PORTFOYNO = h.PORTNO LEFT JOIN ${girisAd} g WITH (NOLOCK) ON g.IND = p.EVRAKNO` : ""}
     ${tur === "senet" && kaynakNo === 1 && senetCikis && cariAd ? `
-    OUTER APPLY (
-      SELECT TOP 1 cx.FIRMANO AS FIRMANO
-      FROM ${senetCikis} cx
-      WHERE cx.IZAHAT = 6 AND cx.VADE = h.VADE AND cx.TUTAR = h.TUTAR
-      ORDER BY cx.IND
-    ) ciro
-    LEFT JOIN ${cariAd} cf ON cf.IND = ciro.FIRMANO` : ""}
+    LEFT JOIN (
+      SELECT VADE, TUTAR, MIN(IND) AS IND
+      FROM ${senetCikis} WITH (NOLOCK)
+      WHERE IZAHAT = 6 AND VADE >= ${basIfade} AND VADE < ${bitIfade}
+      GROUP BY VADE, TUTAR
+    ) cirok ON cirok.VADE = h.VADE AND cirok.TUTAR = h.TUTAR
+    LEFT JOIN ${senetCikis} ciroh WITH (NOLOCK) ON ciroh.IND = cirok.IND
+    LEFT JOIN ${cariAd} cf WITH (NOLOCK) ON cf.IND = ciroh.FIRMANO` : ""}
+    ${ekJoin}
     WHERE h.IZAHAT = ${izahat}
       AND h.VADE >= ${basIfade}
       AND h.VADE < ${bitIfade}
@@ -3366,13 +3581,17 @@ async function vegawinPortfoyGetir(firmaNo, donemNo, tur, basIfade, bitIfade) {
   if (cikisAd && (tur === "cek" || tur === "senet")) {
     const cikisKolon = await kolonKumesi(cikisAd);
     if (["VADE", "TUTAR", "IZAHAT", "STATUS", "FIRMANO", "BELGENO"].every((ad) => cikisKolon.has(ad))) {
+      const ekJoin = tur === "senet"
+        ? `LEFT JOIN (
+            SELECT DISTINCT VADE, TUTAR
+            FROM ${hareketAd} WITH (NOLOCK)
+            WHERE IZAHAT = 6 AND VADE >= ${basIfade} AND VADE < ${bitIfade}
+          ) gyok ON gyok.VADE = h.VADE AND gyok.TUTAR = h.TUTAR`
+        : "";
       const ekstra = tur === "cek"
         ? "AND ISNULL(h.STATUS, 0) = 1"
-        : `AND NOT EXISTS (
-            SELECT 1 FROM ${hareketAd} g
-            WHERE g.IZAHAT = 6 AND g.VADE = h.VADE AND g.TUTAR = h.TUTAR
-          )`;
-      parcalar.push(parca(cikisAd, 2, ekstra));
+        : "AND gyok.VADE IS NULL";
+      parcalar.push(parca(cikisAd, 2, ekstra, ekJoin));
     }
   }
   const belgeIfade = "CASE WHEN q.BELGE <> N'' THEN q.BELGE WHEN q.PORTNO > 0 THEN CAST(q.PORTNO AS nvarchar(12)) ELSE N'' END";
@@ -3457,6 +3676,7 @@ async function odemeTakvimKayitlariGetir(firma, donem, basGun, bitGun, ciroDahil
     { tur: "senet", yon: "odeme", view: "VARESVERILENSENETLER", islem: "VSENETISLEM" },
     { tur: "visa", yon: "tahsilat", view: "VARESALINANKREDIKARTI", islem: "KARTISLEM" },
   ];
+  await semaTopluYukle(kaynaklar.map((kaynak) => donemTablo(firmaNo, donemNo, kaynak.view)));
   const kayitlar = [];
   await Promise.all(kaynaklar.map(async (kaynak) => {
     const view = await nesneVar(donemTablo(firmaNo, donemNo, kaynak.view));
@@ -3517,9 +3737,9 @@ ORDER BY k.${tarihAlan};
       });
     }
   }));
-  for (const tur of ["cek", "senet", "visa"]) {
+  await Promise.all(["cek", "senet", "visa"].map(async (tur) => {
     const viewAd = kaynaklar.find((kaynak) => kaynak.tur === tur)?.view;
-    if (viewAd && await nesneVar(donemTablo(firmaNo, donemNo, viewAd))) continue;
+    if (viewAd && await nesneVar(donemTablo(firmaNo, donemNo, viewAd))) return;
     const satirlar = await vegawinPortfoyGetir(firmaNo, donemNo, tur, bas, bit);
     for (const satir of satirlar) {
       if (satir.durum === "Çıkmış" && !(ciroDahil && tur === "cek")) continue;
@@ -3537,7 +3757,7 @@ ORDER BY k.${tarihAlan};
         takas: false,
       });
     }
-  }
+  }));
   const sonuc = [];
   for (const kayit of kayitlar) {
     if (kayit.tur === "cek" || kayit.tur === "senet") {
@@ -6556,6 +6776,8 @@ const server = createServer(async (req, res) => {
         modelSecimYaz(secim);
       }
       girisOnbilgiOnbellek.clear();
+      portfoyOnbellek.clear();
+      altHesapListeOnbellek.clear();
       gonder(res, 200, await vegaModel());
       return;
     }
@@ -7890,11 +8112,17 @@ GROUP BY MONTH(h.TARIH);
       const ozet = url.searchParams.get("ozet") === "1" ? 1 : 0;
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
       const sp = donemTablo(firma, donem, "ACIKBORCALACAKYASLANDIRMA");
-      const spVar = await queryLines(`
+      const spAd = sp.replace(/[^\w]/g, "");
+      const spVar = await katalogSorgu(`
+SET NOCOUNT ON;
+SELECT N'v', p.name
+FROM sys.procedures p
+WHERE p.name = N'${spAd}';
+`, `
 SET NOCOUNT ON;
 SELECT N'v', ROUTINE_NAME
 FROM INFORMATION_SCHEMA.ROUTINES
-WHERE ROUTINE_TYPE = N'PROCEDURE' AND ROUTINE_NAME = N'${sp.replace(/[^\w]/g, "")}';
+WHERE ROUTINE_TYPE = N'PROCEDURE' AND ROUTINE_NAME = N'${spAd}';
 `);
       if (!spVar.length) return gonder(res, 404, { error: "Açık borç alacak prosedürü bulunamadı." });
       const tarihYazi = (ham) => {
@@ -7996,10 +8224,18 @@ EXEC ${sp} @XAYLIKFAIZ=0, @XRT=${ozet}, @XKALAN=${kalanZorunlu}, @XOZELKOD3=N'${
       const like = q ? `%${q}%` : "";
       const alt = metin(url.searchParams.get("alt"), 80).trim();
       const hareketsiz = url.searchParams.get("hareketsiz") === "1";
-      const altParca = await cariAltHesapKaynak(firma, donem);
-      const altHesaplar = [];
-      if (altParca.length) {
-        const altSatir = await queryLines(`
+      const altAnahtar = String(firma) + ":" + String(donem);
+      const altKayit = altHesapListeOnbellek.get(altAnahtar);
+      let altParca;
+      let altHesaplar;
+      if (altKayit && Date.now() - altKayit.zaman < 120000) {
+        altParca = altKayit.parca;
+        altHesaplar = altKayit.liste;
+      } else {
+        altParca = await cariAltHesapKaynak(firma, donem);
+        altHesaplar = [];
+        if (altParca.length) {
+          const altSatir = await queryLines(`
 SET NOCOUNT ON;
 SELECT N'a', REPLACE(REPLACE(REPLACE(ALT, N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')
 FROM (
@@ -8008,10 +8244,12 @@ ${altParca.join("\nUNION ALL\n")}
 GROUP BY ALT
 ORDER BY ALT;
 `);
-        for (const line of altSatir) {
-          const deger = (line.split("|")[1] || "").trim();
-          if (deger && !altHesaplar.includes(deger)) altHesaplar.push(deger);
+          for (const line of altSatir) {
+            const deger = (line.split("|")[1] || "").trim();
+            if (deger && !altHesaplar.includes(deger)) altHesaplar.push(deger);
+          }
         }
+        altHesapListeOnbellek.set(altAnahtar, { zaman: Date.now(), parca: altParca, liste: altHesaplar });
       }
       const altJoin = alt
         ? `JOIN (
@@ -8380,15 +8618,22 @@ WHERE c.FIRMAKODU COLLATE Turkish_CI_AS = N'${kod}'
 `);
           uidListe.push(...uidSatir);
         }
-        const dokumanSatir = await queryLines(`
+        const guidler = [...new Set(uidListe.map((line) => (line.split("|")[1] || "").trim()).filter((guid) => /^[0-9A-F-]{32,36}$/i.test(guid)))];
+        const dokumanSatir = [];
+        for (let i = 0; i < guidler.length; i += 80) {
+          const dilim = guidler.slice(i, i + 80).map((guid) => `N'${guid.replace(/'/g, "")}'`).join(", ");
+          const parca = await queryLines(`
 SET NOCOUNT ON;
 SELECT
   CAST(Id AS varchar(12)),
-  UPPER(REPLACE(REPLACE(RTRIM(OwnerGuid), N'{', N''), N'}', N'')),
+  UPPER(REPLACE(REPLACE(RTRIM(CAST(OwnerGuid AS nvarchar(40))), N'{', N''), N'}', N'')),
   RTRIM(REPLACE(Name, N'|', N'/'))
 FROM VegaDocuments.dbo.Documents
-WHERE ISNULL(Deleted, 0) = 0;
+WHERE ISNULL(Deleted, 0) = 0
+  AND UPPER(REPLACE(REPLACE(RTRIM(CAST(OwnerGuid AS nvarchar(40))), N'{', N''), N'}', N'')) IN (${dilim});
 `);
+          dokumanSatir.push(...parca);
+        }
         const guidGorsel = new Map();
         for (const line of dokumanSatir) {
           const [id, guid, ad] = line.split("|").map((part) => part.trim());
