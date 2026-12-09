@@ -676,29 +676,48 @@ const SATISA_KAPAT = [
   { donemYil: 2026, belge: "A0000009", tarih: "2021-03-31", firmaKod: "CARTI02", firmaAd: "ARTI 1" },
 ];
 
+async function donemSema() {
+  if (!await nesneVar("TBLDONEM")) return null;
+  const kolonlar = await kolonKumesi("TBLDONEM");
+  const noKolon = ["IND", "DONEMNO"].find((ad) => kolonlar.has(ad));
+  const firmaKolon = ["FIND", "FIRMANO", "FIRMA"].find((ad) => kolonlar.has(ad));
+  const yilKolonlar = ["YIL", "DONEMYIL", "YILI", "MALIYIL", "DONEM"].filter((ad) => kolonlar.has(ad));
+  if (!noKolon || !yilKolonlar.length) return null;
+  return { noKolon, firmaKolon, yilKolonlar };
+}
+
+function donemYilSec(degerler) {
+  for (const deger of degerler) {
+    const n = Number(String(deger || "").trim()) || 0;
+    if (n >= 1990 && n <= 2100) return n;
+  }
+  return 0;
+}
+
 async function donemYili(firma, donem) {
   const no = Number(donem) || 0;
+  const firmaNo = Number(firma) || 0;
+  if (!no || !firmaNo) return 0;
+  const anahtar = "dy:" + firmaNo + ":" + no;
+  if (semaOnbellek.has(anahtar)) return semaOnbellek.get(anahtar);
+  let yil = 0;
   try {
-    if (await nesneVar("TBLDONEM")) {
-      const kolonlar = await kolonKumesi("TBLDONEM");
-      const yilKolon = ["DONEM", "YIL"].find((ad) => kolonlar.has(ad));
-      const noKolon = ["IND", "DONEMNO"].find((ad) => kolonlar.has(ad));
-      const firmaKolon = ["FIND", "FIRMANO", "FIRMA"].find((ad) => kolonlar.has(ad));
-      if (yilKolon && noKolon) {
-        const whereFirma = firmaKolon ? `AND ${firmaKolon} = ${Number(firma) || 0}` : "";
-        const lines = await queryLines(`
+    const sema = await donemSema();
+    if (sema) {
+      const whereFirma = sema.firmaKolon ? `AND ${sema.firmaKolon} = ${firmaNo}` : "";
+      const select = sema.yilKolonlar.map((ad) => `CAST(ISNULL(${ad}, 0) AS varchar(12))`).join(", ");
+      const lines = await queryLines(`
 SET NOCOUNT ON;
-SELECT N'y', CAST(${yilKolon} AS varchar(8))
+SELECT N'y', ${select}
 FROM TBLDONEM
-WHERE ${noKolon} = ${no}
+WHERE ${sema.noKolon} = ${no}
   ${whereFirma};
 `);
-        const yil = Number((lines[0] || "").split("|")[1]) || 0;
-        if (yil >= 1990 && yil <= 2100) return yil;
-      }
+      yil = donemYilSec((lines[0] || "").split("|").slice(1));
     }
-  } catch { /* dönem yılı tablodan okunamadı */ }
-  return no >= 1990 && no <= 2100 ? no : 0;
+  } catch { /* bu firma ve dönem TBLDONEM satırından okunamadı */ }
+  semaOnbellek.set(anahtar, yil);
+  return yil;
 }
 
 function donemYilGecerli(yil) {
@@ -708,13 +727,13 @@ function donemYilGecerli(yil) {
 
 function donemYilKosulu(yil, kolon) {
   const n = donemYilGecerli(yil);
-  if (!n) return "";
+  if (!n) return "AND 1 = 0";
   return `AND YEAR(${kolon}) = ${n}`;
 }
 
 function donemYilAltSinir(yil, kolon) {
   const n = donemYilGecerli(yil);
-  if (!n) return "";
+  if (!n) return "AND 1 = 0";
   return `AND YEAR(${kolon}) >= ${n}`;
 }
 
@@ -1446,35 +1465,28 @@ ORDER BY IND;
 async function donemleriGetir(firmaNo) {
   const liste = [];
   try {
-    if (await nesneVar("TBLDONEM")) {
-      const kolonlar = await kolonKumesi("TBLDONEM");
-      const noKolon = ["IND", "DONEMNO"].find((ad) => kolonlar.has(ad));
-      const yilKolon = ["DONEM", "YIL"].find((ad) => kolonlar.has(ad));
-      const firmaKolon = ["FIND", "FIRMANO", "FIRMA"].find((ad) => kolonlar.has(ad));
-      if (noKolon && yilKolon) {
-        const where = firmaKolon ? `WHERE ${firmaKolon} = ${Number(firmaNo) || 0}` : "";
-        const lines = await queryLines(`
+    const sema = await donemSema();
+    if (sema) {
+      const where = sema.firmaKolon ? `WHERE ${sema.firmaKolon} = ${Number(firmaNo) || 0}` : "";
+      const select = sema.yilKolonlar.map((ad) => `CAST(ISNULL(${ad}, 0) AS varchar(12))`).join(", ");
+      const lines = await queryLines(`
 SET NOCOUNT ON;
-SELECT N'd', CAST(${noKolon} AS varchar(12)), CAST(${yilKolon} AS varchar(12))
+SELECT N'd', CAST(${sema.noKolon} AS varchar(12)), ${select}
 FROM TBLDONEM
 ${where}
-ORDER BY ${yilKolon}, ${noKolon};
+ORDER BY ${sema.noKolon};
 `);
-        for (const line of lines) {
-          const p = line.split("|");
-          if ((p[0] || "").trim() !== "d") continue;
-          const no = Number((p[1] || "").trim()) || 0;
-          const yil = Number((p[2] || "").trim()) || 0;
-          if (no) liste.push({ no, yil: yil || no });
-        }
+      for (const line of lines) {
+        const p = line.split("|");
+        if ((p[0] || "").trim() !== "d") continue;
+        const no = Number((p[1] || "").trim()) || 0;
+        const yil = donemYilSec(p.slice(2));
+        if (no && yil) liste.push({ no, yil });
       }
     }
   } catch { /* dönem tablosu okunamadı */ }
-  if (liste.length) return donemleriIsaretle(firmaNo, liste);
-  const harita = await vegaTabloHaritasi();
-  const donemler = harita.get(Number(firmaNo))?.donemler || new Set();
-  const yedek = [...donemler].filter(Boolean).sort((a, b) => a - b).map((no) => ({ no, yil: no }));
-  return donemleriIsaretle(firmaNo, yedek);
+  if (!liste.length) return [];
+  return donemleriIsaretle(firmaNo, liste);
 }
 
 async function donemleriIsaretle(firmaNo, liste) {
@@ -6475,6 +6487,13 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    const girisKim = oturum(req);
+    const girisKatalogu = new Set(["/api/giris", "/api/donemler", "/api/subeler", "/api/firmalar", "/api/giris-onbilgi", "/api/giris-kullanicilar"]);
+    if (girisKim && url.pathname.startsWith("/api/") && !girisKatalogu.has(url.pathname)) {
+      url.searchParams.set("firma", String(girisKim.firma));
+      url.searchParams.set("donem", String(girisKim.donem));
+    }
+
     if (req.method === "GET" && url.pathname === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(sayfaOku());
@@ -6695,8 +6714,10 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
 `);
       const user = rows[0];
       if (!user) return gonder(res, 401, { error: "Kullanıcı adı veya şifre hatalı." });
+      const donemYil = await donemYili(firma, donem);
+      if (!donemYil) return gonder(res, 400, { error: "Seçilen dönem TBLDONEM kaydında yok." });
       const token = randomBytes(24).toString("hex");
-      oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem });
+      oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem, yil: donemYil });
       googleBaglamYaz({ firma, donem });
       lisansFirmaBildir(firma, donem, user.kullanici).catch(() => {});
       gonder(res, 200, {
@@ -6705,6 +6726,7 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
         ad: [user.ad, user.soyad].filter(Boolean).join(" ") || user.kullanici,
         firma,
         donem,
+        donemYil,
         database: link.database,
       });
       return;
@@ -7343,9 +7365,8 @@ ORDER BY 2, IND;
       const bas = sqlTarihIfade(url.searchParams.get("bas"));
       const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
-      const istemYil = tamSayi(url.searchParams.get("yil"), 2100);
-      const dbYil = await donemYili(firma, donem);
-      const donemYil = donemYilGecerli(istemYil) || dbYil;
+      const donemYil = await donemYili(firma, donem);
+      if (!donemYil) return gonder(res, 400, { error: "Seçilen dönem TBLDONEM kaydında yok." });
       const kapatilan = await acikSatislariKapat(firma, donem, donemYil);
       const kok = yon === "verilen" ? "TBLVERSIP" : "TBLALSIP";
       const baslik = donemTablo(firma, donem, kok + "BASLIK");
@@ -7455,10 +7476,11 @@ ORDER BY b.TARIH, b.BELGENO, h.SATIRNO, h.IND;
     }
 
     if (req.method === "POST" && url.pathname === "/api/siparis-satisa-kapat") {
-      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const kim = oturum(req);
+      if (!kim) return gonder(res, 401, { error: "Giriş gerekli." });
       const body = await okuGovde(req);
-      const firma = tamSayi(body.firma);
-      const donem = tamSayi(body.donem);
+      const firma = Number(kim.firma) || 0;
+      const donem = Number(kim.donem) || 0;
       const ind = Number(body.ind);
       if (!firma || !donem || !Number.isInteger(ind) || ind < 1 || ind > 2147483647) {
         return gonder(res, 400, { error: "Sipariş seçin." });
@@ -7506,10 +7528,11 @@ END CATCH;
     }
 
     if (req.method === "POST" && url.pathname === "/api/siparis-iptal") {
-      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const kim = oturum(req);
+      if (!kim) return gonder(res, 401, { error: "Giriş gerekli." });
       const body = await okuGovde(req);
-      const firma = tamSayi(body.firma);
-      const donem = tamSayi(body.donem);
+      const firma = Number(kim.firma) || 0;
+      const donem = Number(kim.donem) || 0;
       const ind = Number(body.ind);
       const yon = body.yon === "verilen" ? "verilen" : "alinan";
       if (!firma || !donem || !Number.isInteger(ind) || ind < 1 || ind > 2147483647) {
@@ -7983,14 +8006,7 @@ SELECT N'n', CAST(@@ROWCOUNT AS varchar(12));
       if (!kod) return gonder(res, 400, { error: "Cari seçin." });
       const hareket = donemTablo(kim.firma, kim.donem, "TBLCARIHAREKETLERI");
       const cari = firmaTablo(kim.firma, "TBLCARI");
-      const yilSatir = await queryLines(`
-SET NOCOUNT ON;
-SELECT N'y', CAST(ISNULL(DONEM, 0) AS varchar(8))
-FROM TBLDONEM
-WHERE FIND = ${kim.firma} AND IND = ${kim.donem};
-`);
-      let yil = Number((yilSatir[0] || "").split("|")[1]) || 0;
-      if (!donemYilGecerli(yil)) yil = await donemYili(kim.firma, kim.donem);
+      const yil = await donemYili(kim.firma, kim.donem);
       const lines = await queryLines(`
 SET NOCOUNT ON;
 SELECT
@@ -9300,7 +9316,7 @@ END CATCH;
       const kim = oturum(req);
       if (!kim) return gonder(res, 401, { error: "Giriş gerekli." });
       const body = await okuGovde(req);
-      const firma = tamSayi(body.firma) || tamSayi(kim.firma);
+      const firma = Number(kim.firma) || 0;
       const stok = tamSayi(body.stok, 999999999);
       const belge = tamSayi(body.belge, 999999999);
       const satir = tamSayi(body.satir, 99);
@@ -10654,8 +10670,8 @@ WHERE ISNULL(Deleted, 0) = 0
       let body = {};
       try { body = await okuGovde(req); } catch { body = {}; }
       const baglam = {
-        firma: tamSayi(body.firma) || tamSayi(kim.firma),
-        donem: tamSayi(body.donem) || tamSayi(kim.donem),
+        firma: Number(kim.firma) || 0,
+        donem: Number(kim.donem) || 0,
       };
       const sonuc = await googleOtomatikSenkronCalistir("manuel", baglam);
       if (!sonuc) {
