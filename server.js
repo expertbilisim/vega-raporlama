@@ -1602,42 +1602,57 @@ ${parcalar.join("\nUNION ALL\n")}
   return dolu;
 }
 
+async function donemleriIsaretleA5(firmaNo, liste) {
+  const ilgi = new Map();
+  const adlar = [];
+  for (const item of liste) {
+    for (const kok of ["TBLSATFATBASLIK", "TBLPSATFATBASLIK", "TBLSTOKHAREKETLERI"]) {
+      const tablo = donemTablo(firmaNo, item.no, kok);
+      adlar.push(tablo);
+      ilgi.set(tablo.toUpperCase(), item.no);
+    }
+  }
+  const listeSql = adlar.map((ad) => `N'${ad}'`).join(", ");
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N'p', t.name, CAST(SUM(p.rows) AS varchar(20))
+FROM sys.tables t
+JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
+WHERE t.name IN (${listeSql})
+GROUP BY t.name;
+`);
+  const dolu = new Set();
+  for (const line of lines) {
+    const p = line.split("|");
+    if ((p[0] || "").trim() !== "p") continue;
+    const no = ilgi.get((p[1] || "").trim().toUpperCase());
+    if (!no) continue;
+    if ((Number((p[2] || "").trim()) || 0) > 0) dolu.add(no);
+  }
+  return liste.map((item) => ({ ...item, hareket: dolu.has(item.no) }));
+}
+
 async function donemleriIsaretle(firmaNo, liste) {
   if (!liste.length) return liste;
   const model = await vegaModel().catch(() => null);
-  const a5 = model?.kod === "vegawina5";
+  if (model?.kod === "vegawina5") {
+    try {
+      return await donemleriIsaretleA5(firmaNo, liste);
+    } catch {
+      return liste.map((item) => ({ ...item, hareket: false }));
+    }
+  }
   const hareketAdlari = liste.map((item) => ({ no: item.no, tablo: donemTablo(firmaNo, item.no, "TBLSTOKHAREKETLERI") }));
-  const baslikAdlari = a5
-    ? liste.map((item) => ({ no: item.no, tablo: donemTablo(firmaNo, item.no, "TBLSATFATBASLIK") }))
-    : [];
-  await semaTopluYukle([...hareketAdlari, ...baslikAdlari].map((item) => item.tablo));
+  await semaTopluYukle(hareketAdlari.map((item) => item.tablo));
   const hareketVar = [];
-  const baslikVar = [];
   for (const item of hareketAdlari) {
     if (await nesneVar(item.tablo)) hareketVar.push(item);
   }
-  for (const item of baslikAdlari) {
-    if (await nesneVar(item.tablo)) baslikVar.push(item);
-  }
-  if (!hareketVar.length && !baslikVar.length) return liste.map((item) => ({ ...item, hareket: false }));
+  if (!hareketVar.length) return liste.map((item) => ({ ...item, hareket: false }));
   try {
-    const dolu = new Set();
-    if (a5 && baslikVar.length) {
-      const baslikDolu = await donemHareketOku(baslikVar.map((item) => `
+    const dolu = await donemHareketOku(hareketVar.map((item) => `
 SELECT ${item.no} AS n,
-  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo} WITH (NOLOCK)) THEN 1 ELSE 0 END AS h`));
-      for (const no of baslikDolu) dolu.add(no);
-    }
-    const kalan = a5 && baslikVar.length
-      ? hareketVar.filter((item) => !dolu.has(item.no))
-      : hareketVar;
-    if (kalan.length) {
-      const kilit = a5 ? " WITH (NOLOCK)" : "";
-      const hareketDolu = await donemHareketOku(kalan.map((item) => `
-SELECT ${item.no} AS n,
-  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo}${kilit} WHERE IZAHAT IN (21, 23, 33)) THEN 1 ELSE 0 END AS h`));
-      for (const no of hareketDolu) dolu.add(no);
-    }
+  CASE WHEN EXISTS (SELECT 1 FROM ${item.tablo} WHERE IZAHAT IN (21, 23, 33)) THEN 1 ELSE 0 END AS h`));
     return liste.map((item) => ({ ...item, hareket: dolu.has(item.no) }));
   } catch {
     return liste.map((item) => ({ ...item, hareket: false }));
@@ -1803,15 +1818,28 @@ async function girisOnbilgiHazirla(tercihFirma, anahtar) {
     };
   }
   const tercih = tercihFirma || 101;
-  const kullanicilar = await kullanicilariGetir();
-  const firmalar = await firmalariGetir().catch(() => []);
+  await Promise.all([
+    semaTopluYukle(["TBLUSERS", "TBLFIRMA", "TBLFIRM", "TBLDONEM", "TBLSUBELER", "TBLSUBE"]),
+    vegaModel().catch(() => null),
+  ]);
+  const [kullanicilar, firmalar] = await Promise.all([
+    kullanicilariGetir(),
+    firmalariGetir().catch(() => []),
+  ]);
   let firmaNo = tercihFirma || tercih;
   if (!firmalar.some((item) => item.no === firmaNo)) {
     firmaNo = firmalar.find((item) => item.no === 101)?.no || firmalar[0]?.no || firmaNo;
   }
   const [donemler, subeler, model] = await Promise.all([
     donemleriGetir(firmaNo).catch(() => []),
-    subeleriGetir(firmaNo).catch(() => [{ no: 1, ad: "MERKEZ" }]),
+    (async () => {
+      await semaTopluYukle([
+        firmaTablo(firmaNo, "TBLSUBELER"),
+        firmaTablo(firmaNo, "TBLSUBE"),
+        "TBLSUBELER",
+      ]);
+      return subeleriGetir(firmaNo);
+    })().catch(() => [{ no: 1, ad: "MERKEZ" }]),
     vegaModel().catch(() => ({ secim: "otomatik", algilanan: "arctos", kod: "arctos", ad: "ArcTos", algilananAd: "ArcTos" })),
   ]);
   const veri = {
@@ -6852,7 +6880,7 @@ SELECT TOP 1
   USERNAME AS kullanici,
   ISNULL(AD, N'') AS ad,
   ISNULL(SOYAD, N'') AS soyad
-FROM TBLUSERS
+FROM TBLUSERS${a5Okuma ? " WITH (NOLOCK)" : ""}
 WHERE USERNAME = N'${kullanici}'
   AND (
     NULLIF(LTRIM(RTRIM(ISNULL(SIFRE, N''))), N'') IS NULL
