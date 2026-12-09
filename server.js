@@ -701,18 +701,60 @@ WHERE ${noKolon} = ${no}
   return no >= 1990 && no <= 2100 ? no : 0;
 }
 
+function donemYilGecerli(yil) {
+  const n = Number(yil) || 0;
+  return n >= 1990 && n <= 2100 ? n : 0;
+}
+
+function donemYilKosulu(yil, kolon) {
+  const n = donemYilGecerli(yil);
+  if (!n) return "";
+  return `AND YEAR(${kolon}) = ${n}`;
+}
+
+function donemYilAltSinir(yil, kolon) {
+  const n = donemYilGecerli(yil);
+  if (!n) return "";
+  return `AND YEAR(${kolon}) >= ${n}`;
+}
+
+function donemBelgeKosulu(yil, kolon) {
+  const n = donemYilGecerli(yil);
+  if (!n || n === 2021) return "";
+  const ifade = `RTRIM(ISNULL(CAST(${kolon} AS nvarchar(80)), N''))`;
+  const liste = SATISA_KAPAT.map((item) => `N'${sqlMetin(item.belge)}'`).join(", ");
+  return `AND (
+    PATINDEX(N'%20[0-9][0-9]%', ${ifade}) = 0
+    OR SUBSTRING(${ifade}, PATINDEX(N'%20[0-9][0-9]%', ${ifade}), 4) = N'${n}'
+  )
+  AND ${ifade} NOT IN (${liste})`;
+}
+
+function donemSatirDisi(yil, tarih, belge) {
+  const n = donemYilGecerli(yil);
+  const yazi = String(tarih || "").trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(yazi);
+  const tr = /^(\d{2})\.(\d{2})\.(\d{4})/.exec(yazi);
+  const tarihYil = iso ? Number(iso[1]) : tr ? Number(tr[3]) : 0;
+  const no = String(belge || "").trim().toUpperCase();
+  const gomulu = no.match(/20\d{2}/);
+  if (n && tarihYil && tarihYil !== n) return true;
+  if (n && gomulu && Number(gomulu[0]) !== n) return true;
+  if (n !== 2021 && (no === "BST2021000000001" || no === "A0000009")) return true;
+  return false;
+}
+
 async function acikSatislariKapat(firma, donem, yil) {
-  const hedefler = SATISA_KAPAT.filter((item) => item.donemYil === yil);
-  if (!hedefler.length) return [];
+  const n = donemYilGecerli(yil);
+  if (!n || n === 2021) return [];
   const baslikAd = donemTablo(firma, donem, "TBLALSIPBASLIK");
   const baslik = await nesneVar(baslikAd);
   if (!baslik) return [];
   const kolon = await kolonKumesi(baslik);
-  if (!kolon.has("STATUS") || !kolon.has("BELGENO") || !kolon.has("TARIH")) return [];
+  if (!kolon.has("STATUS") || !kolon.has("BELGENO")) return [];
   const kapanan = [];
-  for (const hedef of hedefler) {
+  for (const hedef of SATISA_KAPAT) {
     const belge = sqlMetin(hedef.belge);
-    const tarih = sqlMetin(hedef.tarih);
     const set = ["STATUS = 1"];
     if (kolon.has("LADATE")) set.push("LADATE = GETDATE()");
     const lines = await queryLines(`
@@ -722,23 +764,13 @@ SET ${set.join(", ")}
 FROM ${baslik} b
 WHERE ISNULL(b.IPTAL, 0) = 0
   AND ISNULL(b.STATUS, 0) = 0
-  AND RTRIM(b.BELGENO) = N'${belge}'
-  AND CONVERT(date, b.TARIH) = CONVERT(date, N'${tarih}', 23);
+  AND RTRIM(b.BELGENO) = N'${belge}';
 SELECT N'n', CAST(@@ROWCOUNT AS varchar(12)), N'${belge}';
 `);
     const adet = Number((lines[0] || "").split("|")[1]) || 0;
     if (adet > 0) kapanan.push(hedef.belge);
   }
   return kapanan;
-}
-
-function acikSatisDisla(yil) {
-  if (yil !== 2026) return "";
-  return SATISA_KAPAT.filter((item) => item.donemYil === 2026).map((item) => `
-  AND NOT (
-    RTRIM(b.BELGENO) = N'${sqlMetin(item.belge)}'
-    AND CONVERT(date, b.TARIH) = CONVERT(date, N'${sqlMetin(item.tarih)}', 23)
-  )`).join("");
 }
 
 async function satisHareketKaynaklari(firma, donem) {
@@ -6806,6 +6838,8 @@ WHERE ISNULL(s.DELETED, 0) = 0
   AND h.IZAHAT IN (${tumIzahat})
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
+  ${donemYilKosulu(kaynak.yil, "h.TARIH")}
+  ${donemBelgeKosulu(kaynak.yil, "h.EVRAKNO")}
   ${arama}
   ${depoIfade(kaynak)}
   ${ozelFiltre.join("\n  ")}`;
@@ -6865,7 +6899,7 @@ ORDER BY h.TARIH, h.IND;
             miktar: Number(miktar) || 0,
             tutar: Number(tutar) || 0,
           };
-        });
+        }).filter((row) => !donemSatirDisi(hareketKaynaklari[0]?.yil, row.tarih, row.evrakNo));
         const adet = Number(adetYazi) || hareketler.length;
         gonder(res, 200, {
           hareketler,
@@ -6898,6 +6932,8 @@ WHERE ISNULL(s.DELETED, 0) = 0
   AND h.IZAHAT IN (${tumIzahat})
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
+  ${donemYilKosulu(kaynak.yil, "h.TARIH")}
+  ${donemBelgeKosulu(kaynak.yil, "h.EVRAKNO")}
   ${arama}
   ${depoIfade(kaynak)}
   ${ozelFiltre.join("\n  ")}
@@ -7028,6 +7064,7 @@ HAVING ABS(${netIfade}) > 0.004 OR ABS(${miktarIfade}) > 0.004 OR ABS(${satisIfa
       const bas = sqlTarihIfade(url.searchParams.get("bas"));
       const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem || !bas || !bit) return gonder(res, 400, { error: "Firma, dönem ve tarih seçin." });
+      const donemYil = await donemYili(firma, donem);
       const like = q ? `%${q}%` : "";
       const ozelFiltre = [];
       for (let no = 1; no <= 10; no += 1) {
@@ -7054,6 +7091,8 @@ WHERE ISNULL(s.DELETED, 0) = 0
   AND h.IZAHAT IN (21, 23, 33, 85, 87, 89, 102)
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
+  ${donemYilKosulu(donemYil, "h.TARIH")}
+  ${donemBelgeKosulu(donemYil, "h.EVRAKNO")}
   ${arama}
   ${ozelFiltre.join("\n  ")}`;
       const ozelIfade = ozelGrup
@@ -7167,6 +7206,7 @@ ORDER BY ${zamanSira};
       const basP = tarihParca(basHam);
       const bitP = tarihParca(bitHam);
       if (!firma || !donem || !bas || !bit || !basP || !bitP) return gonder(res, 400, { error: "Firma, dönem ve tarih seçin." });
+      const donemYil = await donemYili(firma, donem);
       const gun = Math.max(1, Math.round((Date.UTC(bitP.yil, bitP.ay - 1, bitP.gun) - Date.UTC(basP.yil, basP.ay - 1, basP.gun)) / 86400000) + 1);
       const q = ara(url.searchParams.get("q"));
       const like = q ? `%${q}%` : "";
@@ -7179,6 +7219,10 @@ ORDER BY ${zamanSira};
       if (!await nesneVar(hareket) || !await nesneVar(stok)) return gonder(res, 200, { items: [], gun, hedef, tipler: [], depolar: [] });
       const hareketKolon = await kolonKumesi(hareket);
       const stokKolon = await kolonKumesi(stok);
+      const yilSql = [
+        donemYilKosulu(donemYil, "h.TARIH"),
+        hareketKolon.has("EVRAKNO") ? donemBelgeKosulu(donemYil, "h.EVRAKNO") : "",
+      ].join(" ");
       const depoNo = tamSayi(url.searchParams.get("depo"));
       const depoSql = depoNo && hareketKolon.has("DEPO") ? `AND ISNULL(h.DEPO, 0) = ${depoNo}` : "";
       const ozelFiltre = [];
@@ -7196,6 +7240,7 @@ WITH env AS (
   SELECT h.STOKNO, SUM(ISNULL(h.GIREN, 0) - ISNULL(h.CIKAN, 0)) AS miktar
   FROM ${hareket} h
   WHERE h.TARIH < DATEADD(day, 1, ${bit})
+    ${yilSql}
     ${depoSql}
   GROUP BY h.STOKNO
 ),
@@ -7210,6 +7255,7 @@ satis AS (
   WHERE h.IZAHAT IN (21, 23, 33, 85, 87, 89, 102)
     AND h.TARIH >= ${bas}
     AND h.TARIH < DATEADD(day, 1, ${bit})
+    ${yilSql}
     ${depoSql}
   GROUP BY h.STOKNO
 )
@@ -7298,8 +7344,8 @@ ORDER BY 2, IND;
       const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
       const istemYil = tamSayi(url.searchParams.get("yil"), 2100);
-      let donemYil = await donemYili(firma, donem);
-      if (!donemYil && istemYil >= 1990) donemYil = istemYil;
+      const dbYil = await donemYili(firma, donem);
+      const donemYil = donemYilGecerli(istemYil) || dbYil;
       const kapatilan = await acikSatislariKapat(firma, donem, donemYil);
       const kok = yon === "verilen" ? "TBLVERSIP" : "TBLALSIP";
       const baslik = donemTablo(firma, donem, kok + "BASLIK");
@@ -7313,15 +7359,15 @@ ORDER BY 2, IND;
         bas ? `AND b.TARIH >= ${bas}` : "",
         bit ? `AND b.TARIH < DATEADD(day, 1, ${bit})` : "",
       ].join(" ");
-      const donemYilSql = durum === "acik" && donemYil >= 1990 ? `AND YEAR(b.TARIH) = ${donemYil}` : "";
-      const acikDis = durum === "acik" ? acikSatisDisla(donemYil) : "";
+      const donemYilSql = donemYilKosulu(donemYil, "b.TARIH");
+      const belgeDis = donemBelgeKosulu(donemYil, "b.BELGENO");
       const durumSql = durum === "iptal"
         ? "AND ISNULL(b.IPTAL, 0) = 1"
         : durum === "kapali"
           ? "AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) <> 0"
           : durum === "tumu"
             ? ""
-            : `AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) = 0 ${donemYilSql} ${acikDis}`;
+            : "AND ISNULL(b.IPTAL, 0) = 0 AND ISNULL(b.STATUS, 0) = 0";
       const parca = [
         "b.BELGENO COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
         "ISNULL(h.STOKKODU, N'') COLLATE Latin1_General_CI_AI LIKE N'" + like + "'",
@@ -7371,6 +7417,8 @@ ${cariVar ? `LEFT JOIN ${cari} c ON c.IND = b.FIRMANO` : ""}
 WHERE 1 = 1
   ${tarihSql}
   ${durumSql}
+  ${donemYilSql}
+  ${belgeDis}
   ${arama}
 ORDER BY b.TARIH, b.BELGENO, h.SATIRNO, h.IND;
 `);
@@ -7401,7 +7449,7 @@ ORDER BY b.TARIH, b.BELGENO, h.SATIRNO, h.IND;
           tutar: sayiOku(12),
           pb: hucre(13) || "TL",
         };
-      });
+      }).filter((row) => !donemSatirDisi(donemYil, row.tarih, row.belgeNo));
       gonder(res, 200, { satirlar, kapatilan });
       return;
     }
@@ -7653,6 +7701,7 @@ ORDER BY ISNULL(STOKTIPI, 0);
       const bas = sqlTarihIfade(url.searchParams.get("bas"));
       const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem || !kod || !bas || !bit) return gonder(res, 400, { error: "Stok ve tarih seçin." });
+      const donemYil = await donemYili(firma, donem);
       const hareket = donemTablo(firma, donem, "TBLSTOKHAREKETLERI");
       const stok = firmaTablo(firma, "TBLSTOKLAR");
       const lines = await queryLines(`
@@ -7670,6 +7719,8 @@ JOIN ${stok} s ON s.IND = h.STOKNO
 WHERE s.STOKKODU COLLATE Latin1_General_CI_AI = N'${kod}'
   AND h.TARIH >= ${bas}
   AND h.TARIH < DATEADD(day, 1, ${bit})
+  ${donemYilKosulu(donemYil, "h.TARIH")}
+  ${donemBelgeKosulu(donemYil, "h.EVRAKNO")}
 ORDER BY h.TARIH, h.IND;
 `);
       let bakiye = 0;
@@ -7688,7 +7739,7 @@ ORDER BY h.TARIH, h.IND;
           birimMaliyet: Number(birimMaliyet) || 0,
           belgeNo: Number(belgeNo) || 0,
         };
-      });
+      }).filter((row) => !donemSatirDisi(donemYil, row.tarih, row.evrakNo));
       gonder(res, 200, { kod, items });
       return;
     }
@@ -7703,6 +7754,7 @@ ORDER BY h.TARIH, h.IND;
       const depoNo = tamSayi(url.searchParams.get("depo"));
       const personelNo = tamSayi(url.searchParams.get("personel"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const donemYil = await donemYili(firma, donem);
       const like = q ? `%${q}%` : "";
       const ozelFiltre = [];
       for (let no = 1; no <= 10; no += 1) {
@@ -7716,6 +7768,8 @@ ORDER BY h.TARIH, h.IND;
       const tarihSql = [
         bas ? `AND h.TARIH >= ${bas}` : "",
         bit ? `AND h.TARIH < DATEADD(day, 1, ${bit})` : "",
+        donemYilKosulu(donemYil, "h.TARIH"),
+        hareketKolon.has("EVRAKNO") ? donemBelgeKosulu(donemYil, "h.EVRAKNO") : "",
       ].join(" ");
       const depoSql = depoNo && hareketKolon.has("DEPO") ? `AND ISNULL(h.DEPO, 0) = ${depoNo}` : "";
       const personelAlan = ["PERSONEL", "PERSONELNO", "PLASIYER", "PLASIYERNO", "SATICI", "SATICINO"].find((ad) => hareketKolon.has(ad));
@@ -7935,7 +7989,8 @@ SELECT N'y', CAST(ISNULL(DONEM, 0) AS varchar(8))
 FROM TBLDONEM
 WHERE FIND = ${kim.firma} AND IND = ${kim.donem};
 `);
-      const yil = Number((yilSatir[0] || "").split("|")[1]) || 0;
+      let yil = Number((yilSatir[0] || "").split("|")[1]) || 0;
+      if (!donemYilGecerli(yil)) yil = await donemYili(kim.firma, kim.donem);
       const lines = await queryLines(`
 SET NOCOUNT ON;
 SELECT
@@ -7945,6 +8000,8 @@ SELECT
 FROM ${hareket} h
 JOIN ${cari} c ON c.IND = h.FIRMANO
 WHERE c.FIRMAKODU COLLATE Turkish_CI_AS = N'${kod}'
+  ${donemYilKosulu(yil, "h.TARIH")}
+  ${donemBelgeKosulu(yil, "h.EVRAKNO")}
 GROUP BY MONTH(h.TARIH);
 `);
       const harita = new Map(lines.map((line) => {
@@ -7969,6 +8026,7 @@ GROUP BY MONTH(h.TARIH);
       const kalanZorunlu = url.searchParams.get("kalan") === "0" ? 0 : 1;
       const ozet = url.searchParams.get("ozet") === "1" ? 1 : 0;
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const donemYil = await donemYili(firma, donem);
       const sp = donemTablo(firma, donem, "ACIKBORCALACAKYASLANDIRMA");
       const spVar = await queryLines(`
 SET NOCOUNT ON;
@@ -8023,8 +8081,9 @@ EXEC ${sp} @XAYLIKFAIZ=0, @XRT=${ozet}, @XKALAN=${kalanZorunlu}, @XOZELKOD3=N'${
           g90: sayi(p[30]),
         });
       }
+      const donemHam = ham.filter((row) => !donemSatirDisi(donemYil, row.tarih, row.evrakNo));
       const birlestir = new Map();
-      for (const row of ham) {
+      for (const row of donemHam) {
         const anahtar = `${row.kod}|${row.pb}`;
         const onceki = birlestir.get(anahtar);
         if (!onceki) {
@@ -8303,6 +8362,7 @@ ORDER BY v.FIRMAKODU;
       const kod = metin(url.searchParams.get("kod"), 200).trim();
       const pb = metin(url.searchParams.get("pb"), 20).trim();
       if (!firma || !donem || !kod) return gonder(res, 400, { error: "Cari seçin." });
+      const donemYil = await donemYili(firma, donem);
       const hareket = donemTablo(firma, donem, "TBLCARIHAREKETLERI");
       const cari = firmaTablo(firma, "TBLCARI");
       const hareketKolon = await kolonKumesi(hareket);
@@ -8328,6 +8388,8 @@ FROM ${hareket} h
 JOIN ${cari} c ON c.IND = h.FIRMANO
 WHERE c.FIRMAKODU COLLATE Turkish_CI_AS = N'${kod}'
   ${pbSql}
+  ${donemYilKosulu(donemYil, "h.TARIH")}
+  ${donemBelgeKosulu(donemYil, "h.EVRAKNO")}
 ORDER BY ${hareketKolon.has("SIRALAMATARIHI") ? "ISNULL(h.SIRALAMATARIHI, h.TARIH)" : "h.TARIH"}, h.IND;
 `);
       const kalemler = new Map();
@@ -8440,7 +8502,7 @@ WHERE FIRMAKODU COLLATE Turkish_CI_AS = N'${kod}';
           kalemler: stokKalem.length ? stokKalem : (faturaKalem.length ? faturaKalem : cekKalem),
           gorseller: [],
         };
-      });
+      }).filter((row) => !donemSatirDisi(donemYil, row.tarih, row.evrakNo));
       try {
         const uidListe = [];
         for (const baslikAd of ["TBLCARGIRBASLIK", "TBLCARCIKBASLIK"]) {
@@ -8636,6 +8698,7 @@ WHERE Id = ${id} AND ISNULL(Deleted, 0) = 0;
       const donem = tamSayi(url.searchParams.get("donem"));
       const kod = metin(url.searchParams.get("kod"), 200).trim();
       if (!firma || !donem || !kod) return gonder(res, 400, { error: "Ürün seçin." });
+      const donemYil = await donemYili(firma, donem);
       const hareket = donemTablo(firma, donem, "TBLSTOKHAREKETLERI");
       const stok = firmaTablo(firma, "TBLSTOKLAR");
       const lines = await queryLines(`
@@ -8648,6 +8711,8 @@ FROM ${hareket} h
 JOIN ${stok} s ON s.IND = h.STOKNO
 WHERE s.STOKKODU COLLATE Latin1_General_CI_AI = N'${kod}'
   AND h.IZAHAT IN (21, 23, 33)
+  ${donemYilKosulu(donemYil, "h.TARIH")}
+  ${donemBelgeKosulu(donemYil, "h.EVRAKNO")}
 GROUP BY MONTH(h.TARIH)
 ORDER BY MONTH(h.TARIH);
 `);
@@ -8750,6 +8815,7 @@ ORDER BY h.TARIH DESC, h.IND DESC;
       const kod = metin(url.searchParams.get("kod"), 200).trim();
       const islem = String(url.searchParams.get("islem") || "giris");
       if (!firma || !donem || !kod) return gonder(res, 400, { error: "Ürün seçin." });
+      const donemYil = await donemYili(firma, donem);
       const yon = islem === "cikis"
         ? "ISNULL(h.CIKAN, 0) <> 0"
         : islem === "tumu"
@@ -8780,6 +8846,8 @@ LEFT JOIN ${cari} c ON c.IND = h.FIRMANO
 WHERE s.STOKKODU COLLATE Latin1_General_CI_AI = N'${kod}'
   AND h.IZAHAT NOT IN (94, 120)
   AND ${yon}
+  ${donemYilKosulu(donemYil, "h.TARIH")}
+  ${donemBelgeKosulu(donemYil, "h.EVRAKNO")}
 ORDER BY h.TARIH DESC, h.IND DESC;
 `);
       const items = lines.map((line) => {
@@ -8799,7 +8867,7 @@ ORDER BY h.TARIH DESC, h.IND DESC;
           belgeNo: Number(belgeNo),
           evrakNo,
         };
-      });
+      }).filter((row) => !donemSatirDisi(donemYil, row.tarih, row.evrakNo));
       const kalanSatir = await queryLines(`
 SET NOCOUNT ON;
 SELECT N'stok', CAST(ISNULL(MAX(s.KALAN), 0) AS decimal(18, 2))
@@ -9333,6 +9401,7 @@ WHERE FIRMAKODU COLLATE Turkish_CI_AS = N'${kod}';
       const bas = sqlTarihIfade(url.searchParams.get("bas"));
       const bit = sqlTarihIfade(url.searchParams.get("bit"));
       if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const donemYil = await donemYili(firma, donem);
       const baslik = donemTablo(firma, donem, "TBLPROFATBASLIK");
       if (!await nesneVar(baslik)) return gonder(res, 200, { items: [] });
       const cari = firmaTablo(firma, "TBLCARI");
@@ -9362,6 +9431,8 @@ FROM ${baslik} b
 ${cariVar ? `LEFT JOIN ${cari} c ON c.IND = b.FIRMANO` : ""}
 ${depoVar ? `LEFT JOIN ${depo} d ON d.IND = b.HAREKETDEPOSU` : ""}
 WHERE ISNULL(b.BELGETIPI, 0) = 120 AND ${tarihKosul}
+  ${donemYilKosulu(donemYil, "b.TARIH")}
+  ${donemBelgeKosulu(donemYil, "b.BELGENO")}
 ORDER BY b.TARIH DESC, b.IND DESC;
 `);
       const items = lines.map((line) => {
@@ -9378,7 +9449,7 @@ ORDER BY b.TARIH DESC, b.IND DESC;
           iptal: iptal === "1",
           converted: converted === "1",
         };
-      }).filter((item) => item.ind);
+      }).filter((item) => item.ind && !donemSatirDisi(donemYil, item.tarih, item.belge));
       gonder(res, 200, { items });
       return;
     }
@@ -9885,6 +9956,8 @@ END CATCH;
       const sube = metin(url.searchParams.get("sube"), 80).trim();
       const kasaAd = metin(url.searchParams.get("kasa"), 80).trim();
       if (!firma || !donem || !tarihIfade) return gonder(res, 400, { error: "Firma, dönem ve tarih seçin." });
+      const donemYil = await donemYili(firma, donem);
+      const yilSql = donemYilKosulu(donemYil, "k.TARIH");
       const hareket = await nesneVar(donemTablo(firma, donem, "TBLKASA"));
       const gorunum = await nesneVar(donemTablo(firma, donem, "VARESISLEMKASASI"));
       const subeTablo = await nesneVar(firmaTablo(firma, "TBLSUBELER"));
@@ -9931,6 +10004,7 @@ SELECT
   ${kullanici}
 ${from}
 WHERE ${where} AND ${gun}
+  ${yilSql}
 ORDER BY k.TARIH, k.IND;
 `);
       const ozetSatir = await queryLines(`
@@ -9940,7 +10014,8 @@ SELECT
   CAST(ISNULL(SUM(CASE WHEN ${gun} THEN ISNULL(${giderAlan}, 0) ELSE 0 END), 0) AS decimal(18, 2)),
   CAST(ISNULL(SUM(ISNULL(${gelirAlan}, 0) - ISNULL(${giderAlan}, 0)), 0) AS decimal(18, 2))
 ${from}
-WHERE ${where} AND ${sinir};
+WHERE ${where} AND ${sinir}
+  ${yilSql};
 `);
       const tanimParcasi = [];
       if (subeTablo) {
@@ -9997,12 +10072,14 @@ WHERE ${where} AND ${sinir};
         visa: { view: "VARESALINANKREDIKARTI", islem: "KARTISLEM", izahat: 4 },
       }[tur];
       if (!firma || !donem || !bas || !bit || !tanim) return gonder(res, 400, { error: "Firma, dönem ve tarih seçin." });
+      const donemYil = await donemYili(firma, donem);
       const view = await nesneVar(donemTablo(firma, donem, tanim.view));
       if (!view) {
         const secilen = [...new Set(String(url.searchParams.get("durum") || "").split(",").map((parca) => metin(parca, 80).trim()).filter(Boolean))].slice(0, 30);
         const satirlar = await vegawinPortfoyGetir(firma, donem, tur, bas, `DATEADD(day, 1, ${bit})`);
         const durumlar = [...new Set(satirlar.map((satir) => satir.durum).filter(Boolean))].sort((a, b) => a.localeCompare(b, "tr"));
-        const items = (secilen.length ? satirlar.filter((satir) => secilen.includes(satir.durum)) : satirlar);
+        const items = (secilen.length ? satirlar.filter((satir) => secilen.includes(satir.durum)) : satirlar)
+          .filter((satir) => !donemSatirDisi(donemYil, "", satir.belge));
         const toplam = items.reduce((sum, item) => sum + item.tutar, 0);
         gonder(res, 200, {
           items: items.map(({ portNo, gun, yon, ...item }) => item),
@@ -10053,6 +10130,8 @@ SELECT
 FROM ${view} k
 ${girisBaslik ? `LEFT JOIN ${girisBaslik} g ON g.IND = k.BASIND` : ""}
 WHERE ${kosullar.join(" AND ")}
+  ${kolon.has("TARIH") ? donemYilKosulu(donemYil, "k.TARIH") : donemYilAltSinir(donemYil, "k." + listeTarih)}
+  ${kolon.has("BELGENO") ? donemBelgeKosulu(donemYil, "k.BELGENO") : ""}
 ORDER BY k.${listeTarih} ASC${kolon.has("BELGENO") ? ", k.BELGENO" : ""};
 `),
         durumAlan
@@ -10082,7 +10161,7 @@ WHERE ${tarihKosulu}
           belgeTipi: Number((belgeTipi || "").trim()) || 13,
           gorseller: [],
         };
-      });
+      }).filter((row) => !donemSatirDisi(donemYil, "", row.belge));
       try {
         const baslik = girisBaslikAd;
         if (baslik && items.some((item) => item.basInd)) {

@@ -4571,6 +4571,14 @@
       return new Date(yil, 11, 31);
     }
 
+    function donemYilinaSigdir(tarih) {
+      const yil = oturumDonemYili();
+      if (!(tarih instanceof Date) || Number.isNaN(tarih.getTime()) || !yil) return tarih;
+      if (tarih.getFullYear() < yil) return new Date(yil, 0, 1);
+      if (tarih.getFullYear() > yil) return new Date(yil, 11, 31);
+      return tarih;
+    }
+
     function yazOzet() {
       const firma = seciliFirma();
       const donem = seciliDonem();
@@ -8057,6 +8065,9 @@ ${"<" + "/script>"}</body></html>`);
       } else {
         return;
       }
+      bas = donemYilinaSigdir(bas);
+      bit = donemYilinaSigdir(bit);
+      if (bas > bit) bas = new Date(bit.getFullYear(), 0, 1);
       ciroTarihKilit = true;
       document.getElementById("ciroBas").value = kasaIso(kasaTarihYazi(bas));
       document.getElementById("ciroBit").value = kasaIso(kasaTarihYazi(bit));
@@ -8759,26 +8770,26 @@ ${"<" + "/script>"}</body></html>`);
 
     function satisAralik(donem) {
       const bugun = donemReferansGun();
-      if (donem === "bugun") return [bugun, bugun];
-      if (donem === "dun") {
+      let aralik = [new Date(bugun.getFullYear(), bugun.getMonth(), 1), bugun];
+      if (donem === "bugun") aralik = [bugun, bugun];
+      else if (donem === "dun") {
         const dun = new Date(bugun);
         dun.setDate(dun.getDate() - 1);
-        return [dun, dun];
-      }
-      if (donem === "hafta") {
+        aralik = [dun, dun];
+      } else if (donem === "hafta") {
         const gun = bugun.getDay() || 7;
         const bas = new Date(bugun);
         bas.setDate(bugun.getDate() - gun + 1);
-        return [bas, bugun];
-      }
-      if (donem === "gecenay") {
-        return [
+        aralik = [bas, bugun];
+      } else if (donem === "gecenay") {
+        aralik = [
           new Date(bugun.getFullYear(), bugun.getMonth() - 1, 1),
           new Date(bugun.getFullYear(), bugun.getMonth(), 0),
         ];
+      } else if (donem === "yil") {
+        aralik = [new Date(bugun.getFullYear(), 0, 1), bugun];
       }
-      if (donem === "yil") return [new Date(bugun.getFullYear(), 0, 1), bugun];
-      return [new Date(bugun.getFullYear(), bugun.getMonth(), 1), bugun];
+      return aralik.map(donemYilinaSigdir);
     }
 
     function satisKolonSec() {
@@ -9764,26 +9775,26 @@ ${"<" + "/script>"}</body></html>`);
 
     function alisAralik(donem) {
       const bugun = donemReferansGun();
-      if (donem === "bugun") return [bugun, bugun];
-      if (donem === "dun") {
+      let aralik = [new Date(bugun.getFullYear(), bugun.getMonth(), 1), bugun];
+      if (donem === "bugun") aralik = [bugun, bugun];
+      else if (donem === "dun") {
         const dun = new Date(bugun);
         dun.setDate(dun.getDate() - 1);
-        return [dun, dun];
-      }
-      if (donem === "hafta") {
+        aralik = [dun, dun];
+      } else if (donem === "hafta") {
         const gun = bugun.getDay() || 7;
         const bas = new Date(bugun);
         bas.setDate(bugun.getDate() - gun + 1);
-        return [bas, bugun];
-      }
-      if (donem === "gecenay") {
-        return [
+        aralik = [bas, bugun];
+      } else if (donem === "gecenay") {
+        aralik = [
           new Date(bugun.getFullYear(), bugun.getMonth() - 1, 1),
           new Date(bugun.getFullYear(), bugun.getMonth(), 0),
         ];
+      } else if (donem === "yil") {
+        aralik = [new Date(bugun.getFullYear(), 0, 1), bugun];
       }
-      if (donem === "yil") return [new Date(bugun.getFullYear(), 0, 1), bugun];
-      return [new Date(bugun.getFullYear(), bugun.getMonth(), 1), bugun];
+      return aralik.map(donemYilinaSigdir);
     }
 
     function alisKolonSec() {
@@ -14377,9 +14388,13 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("teklifEkran").hidden = false;
       teklifBelgede = false;
       teklifForm = null;
+      const yil = String(oturumDonemYili());
       const bugun = teklifBugunIso();
-      if (!document.getElementById("teklifBas").value) document.getElementById("teklifBas").value = bugun.slice(0, 4) + "-01-01";
-      if (!document.getElementById("teklifBit").value) document.getElementById("teklifBit").value = bugun;
+      const bitGun = bugun.slice(0, 4) === yil ? bugun : (yil + "-12-31");
+      const basKutu = document.getElementById("teklifBas");
+      const bitKutu = document.getElementById("teklifBit");
+      if (!basKutu.value || basKutu.value.slice(0, 4) !== yil) basKutu.value = yil + "-01-01";
+      if (!bitKutu.value || bitKutu.value.slice(0, 4) !== yil) bitKutu.value = bitGun;
       teklifDuzen();
       try { await teklifYukle(); }
       catch (error) { document.getElementById("teklifDurum").textContent = error.message; }
@@ -14927,7 +14942,7 @@ ${"<" + "/script>"}</body></html>`);
       document.getElementById("cari").hidden = true;
       kasaEkraniKapat();
       const bugun = donemReferansGun();
-      const bas = new Date(bugun.getFullYear(), bugun.getMonth(), bugun.getDate() - 29);
+      const bas = donemYilinaSigdir(new Date(bugun.getFullYear(), bugun.getMonth(), bugun.getDate() - 29));
       if (!document.getElementById("siparisBit").value) document.getElementById("siparisBit").value = kasaIso(kasaTarihYazi(bugun));
       if (!document.getElementById("siparisBas").value) document.getElementById("siparisBas").value = kasaIso(kasaTarihYazi(bas));
       document.getElementById("siparisIhtiyac").hidden = false;
@@ -14979,16 +14994,16 @@ ${"<" + "/script>"}</body></html>`);
       return oturumDonemYili();
     }
     function siparisDonemDisi(satir) {
-      const durum = document.getElementById("siparislerDurum").value || "acik";
-      if (durum !== "acik") return false;
       const yil = siparislerYil();
       const tarih = String(satir.tarih || "").slice(0, 10);
-      const tarihYil = Number(tarih.slice(0, 4));
-      if (tarihYil && yil && tarihYil !== yil) return true;
-      if (yil !== 2026) return false;
+      const tr = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(tarih);
+      const tarihYil = tr ? Number(tr[3]) : Number(tarih.slice(0, 4));
       const belge = String(satir.belgeNo || "").trim().toUpperCase();
-      return (belge === "BST2021000000001" && tarih === "2021-02-18")
-        || (belge === "A0000009" && tarih === "2021-03-31");
+      const gomulu = belge.match(/20\d{2}/);
+      if (yil && tarihYil && tarihYil !== yil) return true;
+      if (yil && gomulu && Number(gomulu[0]) !== yil) return true;
+      if (yil && yil !== 2021 && (belge === "BST2021000000001" || belge === "A0000009")) return true;
+      return false;
     }
     function siparislerYon() {
       return document.getElementById("siparislerYon").value === "verilen" ? "verilen" : "alinan";
@@ -15273,8 +15288,15 @@ ${"<" + "/script>"}</body></html>`);
         yon: siparislerYon(),
         durum: document.getElementById("siparislerDurum").value || "acik",
       });
-      const bas = isoGunYazi(document.getElementById("siparislerBas").value);
-      const bit = isoGunYazi(document.getElementById("siparislerBit").value);
+      const yil = siparislerYil();
+      let basIso = document.getElementById("siparislerBas").value || "";
+      let bitIso = document.getElementById("siparislerBit").value || "";
+      if (yil && Number(basIso.slice(0, 4)) !== yil) basIso = yil + "-01-01";
+      if (yil && Number(bitIso.slice(0, 4)) !== yil) bitIso = yil + "-12-31";
+      document.getElementById("siparislerBas").value = basIso;
+      document.getElementById("siparislerBit").value = bitIso;
+      const bas = isoGunYazi(basIso);
+      const bit = isoGunYazi(bitIso);
       if (bas) params.set("bas", bas);
       if (bit) params.set("bit", bit);
       const q = document.getElementById("siparislerAra").value.trim();
