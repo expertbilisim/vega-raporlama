@@ -550,6 +550,8 @@
       border-radius: 0 10px 0 0;
     }
     #siparisler tbody tr.belge:hover td { background: #f3fbfc; }
+    #siparisler tbody tr.belge.vade-uyari td,
+    #siparisler tbody tr.belge.vade-uyari:hover td { background: #fdecea; color: #7f1d1d; }
     #siparisler tbody tr.urun td {
       background: #e3f1f6;
       border-bottom: 1px solid #d0e4ea;
@@ -578,6 +580,27 @@
       padding: 8px 10px; font-weight: 700; color: #9b1c1c; cursor: pointer;
     }
     #siparislerMenu button:hover { background: #fde8e8; }
+    #siparisKontrolUyari {
+      display: grid; gap: 6px; margin: 0 0 8px; padding: 8px 10px;
+      border: 1px solid #e7b4af; border-radius: 10px; background: #fdecea; color: #8f1d14;
+    }
+    #siparisKontrolUyari[hidden] { display: none !important; }
+    #siparisKontrolUyari h3 { margin: 0; font-size: 13px; font-weight: 800; }
+    #siparisKontrolUyari .satir {
+      display: flex; gap: 8px; align-items: center; justify-content: space-between;
+      background: #fff; color: #3a1c18; border-radius: 8px; padding: 6px 8px;
+    }
+    #siparisKontrolUyari .satir span { min-width: 0; }
+    #siparisKontrolUyari button {
+      flex: none; border: 1px solid #e7b4af; background: #fff; color: #8f1d14;
+      border-radius: 8px; padding: 4px 8px; font-weight: 750; cursor: pointer;
+    }
+    .siparis-uyari-rozet {
+      margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px;
+      border-radius: 999px; background: #b42318; color: #fff;
+      font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .siparis-uyari-rozet[hidden] { display: none !important; }
     @media (max-width: 900px) {
       #siparisler .siparis-kartlar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
@@ -1481,6 +1504,7 @@
       box-shadow: 0 14px 32px rgba(0,0,0,.28); display: grid; gap: 6px;
     }
     #hatirlatmaToast[hidden] { display: none; }
+    #hatirlatmaToast.uyari { background: #7f1d1d; }
     #hatirlatmaToast b { font-size: 14px; }
     #hatirlatmaToast p { margin: 0; font-size: 13px; white-space: pre-wrap; }
     #hatirlatmaToast button {
@@ -2756,7 +2780,7 @@
         <button class="rapor-btn" id="acikBorcBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 9h6M7 12h10M7 15h8" stroke="currentColor" stroke-width="1.5"/><circle cx="18" cy="9" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Açık Borç Alacak</button>
         <button class="rapor-btn" id="hareketsizBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5l3.5 2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 19l14-14" stroke="currentColor" stroke-width="1.5"/></svg>Hareket Görmemiş Cariler</button>
         <button class="rapor-btn" id="siparisIhtiyacBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 15h3V9H7zM12 15h3V6h-3zM17 15h3v-4h-3z" fill="currentColor"/></svg>Sipariş İhtiyaç</button>
-        <button class="rapor-btn" id="siparislerBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v14H7z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 3v4h4M9 12h6M9 16h4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Siparişler</button>
+        <button class="rapor-btn" id="siparislerBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v14H7z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 3v4h4M9 12h6M9 16h4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Siparişler<span class="siparis-uyari-rozet" id="siparislerRozet" hidden>0</span></button>
       </div>
       <div class="menu-kutu">
         <button class="rapor-btn" id="karlilikBtn" type="button"><svg class="btn-ikon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 15l3-4 3 2 5-7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="18" cy="6" r="1.6" fill="currentColor"/></svg>Satış Karlılığı</button>
@@ -3525,6 +3549,7 @@
         <input id="siparislerAra" type="search" placeholder="Cari, belge veya stok" aria-label="Sipariş ara">
         <span class="durum" id="siparislerDurumYazi"></span>
       </div>
+      <div id="siparisKontrolUyari" class="siparis-kontrol-uyari" role="alert" aria-live="assertive" hidden></div>
       <div class="siparis-kartlar">
         <div class="siparis-kart adet"><span id="siparislerKartAd">Cari</span><b id="siparislerAdet">0</b></div>
         <div class="siparis-kart miktar"><span>Belge</span><b id="siparislerBelge">0</b></div>
@@ -4484,6 +4509,12 @@
           if (toast) {
             document.getElementById("hatirlatmaToastBaslik").textContent = "Güncelleme";
             document.getElementById("hatirlatmaToastMetin").textContent = body.mesaj;
+            toast.classList.remove("uyari");
+            const kapat = document.getElementById("hatirlatmaToastKapat");
+            if (kapat) {
+              kapat.textContent = "Tamam";
+              kapat.onclick = hatirlatmaToastSifirla;
+            }
             toast.hidden = false;
           }
           const durumEl = document.getElementById("odemeTakvimDurum");
@@ -5538,6 +5569,7 @@
         }).catch(() => {});
         hata("");
         bugunIslemYukle().catch(() => {});
+        siparisKontrolBaglan().catch(() => {});
         anaPencereBuyut().catch(() => {});
         waRozetIzle();
       } catch (error) {
@@ -6762,6 +6794,7 @@ ${"<" + "/script>"}</body></html>`);
       document.querySelectorAll("#ev .rapor-ekran").forEach((ekran) => { ekran.hidden = true; });
       document.getElementById("menu").hidden = false;
       bugunIslemYukle().catch(() => {});
+      siparisKontrolBaglan().catch(() => {});
     }
 
     async function ayarDonemleriDoldur() {
@@ -11597,9 +11630,19 @@ ${"<" + "/script>"}</body></html>`);
         document.getElementById("odemeTakvimDurum").textContent = error.message;
       });
     };
-    document.getElementById("hatirlatmaToastKapat").onclick = () => {
-      document.getElementById("hatirlatmaToast").hidden = true;
-    };
+    function hatirlatmaToastSifirla() {
+      const toast = document.getElementById("hatirlatmaToast");
+      const kapat = document.getElementById("hatirlatmaToastKapat");
+      if (toast) {
+        toast.hidden = true;
+        toast.classList.remove("uyari");
+      }
+      if (kapat) {
+        kapat.textContent = "Tamam";
+        kapat.onclick = hatirlatmaToastSifirla;
+      }
+    }
+    document.getElementById("hatirlatmaToastKapat").onclick = hatirlatmaToastSifirla;
     document.getElementById("hatirlatmaKutu").addEventListener("click", (event) => {
       if (event.target.id === "hatirlatmaKutu") hatirlatmaKapat();
     });
@@ -15119,6 +15162,7 @@ ${"<" + "/script>"}</body></html>`);
             teslim: satir.teslim || "",
             firmaAd: satir.firmaAd || satir.firmaKod || "Carisiz",
             firmaKod: satir.firmaKod || "",
+            firmaNo: satir.firmaNo || 0,
             miktar: 0,
             sevk: 0,
             kalan: 0,
@@ -15197,10 +15241,16 @@ ${"<" + "/script>"}</body></html>`);
       };
       for (const belge of belgelerListe) {
         const acik = siparislerAcik.has(belge.anahtar);
+        const vadeUyari = siparisKontrolAna && siparisKontrolUyarilar.some((item) => (
+          (belge.firmaNo && Number(item.firmaNo) === Number(belge.firmaNo))
+          || (belge.firmaKod && item.firmaKod && item.firmaKod === belge.firmaKod)
+        ));
         const tr = document.createElement("tr");
-        tr.className = acik ? "belge acik" : "belge";
+        tr.className = (acik ? "belge acik" : "belge") + (vadeUyari ? " vade-uyari" : "");
         tr.dataset.anahtar = belge.anahtar;
-        tr.title = "Çift tıklayınca belgenin stokları açılır";
+        tr.title = vadeUyari
+          ? "Vadesi geçen cariye satış yapıldı. Çift tıklayınca belgenin stokları açılır."
+          : "Çift tıklayınca belgenin stokları açılır";
         const tarih = belge.tarih ? isoGunYazi(belge.tarih) : "";
         const teslim = belge.teslim ? "Teslim " + isoGunYazi(belge.teslim) : "";
         const baslikAd = baz === "stok" ? siparislerStokOzet(belge) : belge.firmaAd;
@@ -15264,6 +15314,150 @@ ${"<" + "/script>"}</body></html>`);
       siparislerAyarYaz();
       siparislerYukle().catch((error) => { document.getElementById("siparislerDurumYazi").textContent = error.message; });
     }
+    let siparisKontrolAna = false;
+    let siparisKontrolUyarilar = [];
+    let siparisKontrolKaynak = null;
+    let siparisKontrolIstek = 0;
+    function siparisKontrolToastListe() {
+      try {
+        const liste = JSON.parse(sessionStorage.getItem("vegaSiparisKontrolToast") || "[]");
+        return Array.isArray(liste) ? liste.map((id) => String(id)) : [];
+      } catch {
+        return [];
+      }
+    }
+    function siparisKontrolToastYaz(liste) {
+      try { sessionStorage.setItem("vegaSiparisKontrolToast", JSON.stringify(liste.slice(-200))); } catch { /* gizli mod */ }
+    }
+    function siparisKontrolTaze(kayit) {
+      const zaman = Date.parse(kayit?.zaman || "");
+      return Number.isFinite(zaman) && Date.now() - zaman < 2 * 60 * 1000;
+    }
+    function siparisKontrolToastGerekli(kayit, ilkYukleme) {
+      const id = String(kayit?.id || "");
+      if (!id) return false;
+      const liste = siparisKontrolToastListe();
+      if (liste.includes(id)) return false;
+      liste.push(id);
+      siparisKontrolToastYaz(liste);
+      if (ilkYukleme && !siparisKontrolTaze(kayit)) return false;
+      return true;
+    }
+    function siparisKontrolToast(kayit) {
+      if (!siparisKontrolAna) return;
+      const toast = document.getElementById("hatirlatmaToast");
+      const kapat = document.getElementById("hatirlatmaToastKapat");
+      if (!toast || !kapat) return;
+      document.getElementById("hatirlatmaToastBaslik").textContent = "Sipariş kontrol";
+      document.getElementById("hatirlatmaToastMetin").textContent = kayit.metin || "Vadesi geçen cariye satış yapıldı.";
+      const siparislerAcik = document.getElementById("siparisler") && !document.getElementById("siparisler").hidden;
+      kapat.textContent = siparislerAcik ? "Tamam" : "Siparişlere git";
+      kapat.onclick = () => {
+        hatirlatmaToastSifirla();
+        if (!siparislerAcik) siparislerEkraniAc();
+      };
+      toast.classList.add("uyari");
+      toast.hidden = false;
+    }
+    function siparisKontrolCiz() {
+      const rozet = document.getElementById("siparislerRozet");
+      const kutu = document.getElementById("siparisKontrolUyari");
+      const adet = siparisKontrolAna ? siparisKontrolUyarilar.length : 0;
+      if (rozet) {
+        rozet.hidden = adet < 1;
+        rozet.textContent = String(adet);
+      }
+      if (!kutu) return;
+      kutu.replaceChildren();
+      if (!adet) {
+        kutu.hidden = true;
+        return;
+      }
+      kutu.hidden = false;
+      const baslik = document.createElement("h3");
+      baslik.textContent = adet === 1 ? "Vadesi geçen cariye satış" : ("Vadesi geçen cariye satış · " + adet);
+      kutu.appendChild(baslik);
+      for (const kayit of siparisKontrolUyarilar) {
+        const satir = document.createElement("div");
+        satir.className = "satir";
+        const yazi = document.createElement("span");
+        yazi.textContent = kayit.metin || "Vadesi geçen cariye satış yapıldı.";
+        const gor = document.createElement("button");
+        gor.type = "button";
+        gor.textContent = "Gördüm";
+        gor.onclick = () => { siparisKontrolGoruldu(kayit.id).catch(() => {}); };
+        satir.append(yazi, gor);
+        kutu.appendChild(satir);
+      }
+    }
+    function siparisKontrolUygula(gelen, ilkYukleme) {
+      const liste = Array.isArray(gelen) ? gelen : [];
+      const once = siparisKontrolUyarilar.map((item) => item.id).join("|");
+      if (siparisKontrolAna) {
+        const tazeler = liste.filter((kayit) => siparisKontrolToastGerekli(kayit, ilkYukleme));
+        if (tazeler.length === 1) siparisKontrolToast(tazeler[0]);
+        else if (tazeler.length > 1) {
+          siparisKontrolToast({
+            metin: tazeler.length + " satış, vadesi geçen carilere yapıldı.\n" + tazeler.map((kayit) => kayit.metin).filter(Boolean).join("\n"),
+          });
+        }
+      }
+      siparisKontrolUyarilar = siparisKontrolAna ? liste : [];
+      siparisKontrolCiz();
+      const sonra = siparisKontrolUyarilar.map((item) => item.id).join("|");
+      const siparisEkran = document.getElementById("siparisler");
+      if (sonra !== once && siparisEkran && !siparisEkran.hidden) {
+        try { siparislerCiz(); } catch { /* sipariş listesi henüz yok */ }
+      }
+    }
+    async function siparisKontrolGoruldu(id) {
+      if (!oturum || !id) return;
+      siparisKontrolUyarilar = siparisKontrolUyarilar.filter((item) => item.id !== id);
+      siparisKontrolCiz();
+      try {
+        const body = await getir("/api/siparis-kontrol-goruldu", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, firma: oturum.firma, donem: oturum.donem }),
+        });
+        siparisKontrolUyarilar = body.uyarilar || [];
+        siparisKontrolCiz();
+      } catch (error) {
+        const durum = document.getElementById("siparislerDurumYazi");
+        if (durum) durum.textContent = error.message;
+      }
+    }
+    async function siparisKontrolBaglan() {
+      const no = ++siparisKontrolIstek;
+      if (siparisKontrolKaynak) {
+        siparisKontrolKaynak.close();
+        siparisKontrolKaynak = null;
+      }
+      if (!oturum) {
+        siparisKontrolAna = false;
+        siparisKontrolUyarilar = [];
+        siparisKontrolCiz();
+        return;
+      }
+      const params = new URLSearchParams({
+        firma: String(oturum.firma),
+        donem: String(oturum.donem),
+      });
+      const body = await getir("/api/siparis-kontrol?" + params);
+      if (no !== siparisKontrolIstek) return;
+      siparisKontrolAna = body.anaBilgisayar === true;
+      siparisKontrolUygula(body.uyarilar || [], true);
+      if (!siparisKontrolAna) return;
+      params.set("token", oturum.token);
+      const kaynak = new EventSource("/api/siparis-kontrol-olay?" + params);
+      siparisKontrolKaynak = kaynak;
+      kaynak.addEventListener("liste", (ev) => {
+        if (kaynak !== siparisKontrolKaynak) return;
+        let veri = {};
+        try { veri = JSON.parse(ev.data || "{}"); } catch { veri = {}; }
+        siparisKontrolUygula(veri.uyarilar || [], false);
+      });
+    }
     async function siparislerEkraniAc() {
       document.getElementById("menu").hidden = true;
       document.getElementById("rapor").hidden = true;
@@ -15271,6 +15465,7 @@ ${"<" + "/script>"}</body></html>`);
       kasaEkraniKapat();
       siparislerAyarUygula();
       document.getElementById("siparisler").hidden = false;
+      siparisKontrolCiz();
       try { await siparislerYukle(); }
       catch (error) { document.getElementById("siparislerDurumYazi").textContent = error.message; }
     }

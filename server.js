@@ -3768,6 +3768,438 @@ async function teklifHatirlatmaOtomatik(zorla = false) {
   return is;
 }
 
+const SIPARIS_KONTROL_SATIS = new Set([21, 85, 89]);
+const SIPARIS_KONTROL_TABLO = [
+  { tablo: "TBLSATFATBASLIK", varsayilan: 21, tipler: [21, 89] },
+  { tablo: "TBLPSATFATBASLIK", varsayilan: 85, tipler: [85] },
+];
+
+function siparisKontrolSatisTipi(tip) {
+  return SIPARIS_KONTROL_SATIS.has(Number(tip));
+}
+
+function siparisKontrolVadeGecti(vade, bugun) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(vade || ""))) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(bugun || ""))) return false;
+  return vade < bugun;
+}
+
+function siparisKontrolKarar(hareketler, satis, bugun) {
+  const ind = Number(satis && satis.ind) || 0;
+  const izahat = Number(satis && satis.izahat) || 0;
+  let borc = 0;
+  let alacak = 0;
+  let vade = "";
+  for (const hareket of hareketler || []) {
+    const ayniBelge = ind > 0
+      && Number(hareket.izahat) === izahat
+      && (Number(hareket.ln) === ind || Number(hareket.belgeNo) === ind);
+    if (ayniBelge) continue;
+    alacak += Number(hareket.alacak) || 0;
+    const borcTutar = Number(hareket.borc) || 0;
+    if (borcTutar <= 0 || !siparisKontrolVadeGecti(hareket.vade, bugun)) continue;
+    borc += borcTutar;
+    if (!vade || String(hareket.vade) < vade) vade = String(hareket.vade);
+  }
+  const gecen = borc - alacak;
+  return { uyar: gecen > 0.004, gecen, vade };
+}
+
+function siparisKontrolTutarYazi(tutar, pb) {
+  const n = Math.round((Number(tutar) || 0) * 100) / 100;
+  const sabit = Math.abs(n).toFixed(2);
+  const [tam, kurus] = sabit.split(".");
+  const grup = tam.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const birim = !pb || /^(TL|TRY|₺)$/i.test(String(pb).trim()) ? "TL" : String(pb).trim();
+  return (n < 0 ? "-" : "") + grup + "," + kurus + " " + birim;
+}
+
+function siparisKontrolVadeYazi(vade) {
+  const yazi = String(vade || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(yazi)) return "";
+  return yazi.slice(8, 10) + "." + yazi.slice(5, 7) + "." + yazi.slice(0, 4);
+}
+
+function siparisKontrolMetin(kayit) {
+  const firma = [kayit.firmaKod, kayit.firmaAd].filter(Boolean).join(" ").trim() || "Cari";
+  const vade = siparisKontrolVadeYazi(kayit.vade);
+  const vadeCumle = vade ? "Vadesi " + vade + " geçmiş." : "Vadesi geçmiş borç var.";
+  const belge = kayit.belgeNo ? " Belge " + kayit.belgeNo + "." : "";
+  return firma + " carisine satış yapıldı. " + vadeCumle + belge + " Tutar " + siparisKontrolTutarYazi(kayit.tutar, kayit.pb) + ".";
+}
+
+function siparisKontrolDosya() {
+  return join(hatirlatmaKok(), "siparis-kontrol.json");
+}
+
+let siparisKontrolDurum = null;
+const siparisKontrolDinleyiciler = new Set();
+let siparisKontrolIs = null;
+let siparisKontrolZaman = null;
+
+function siparisKontrolOku() {
+  if (siparisKontrolDurum) return siparisKontrolDurum;
+  try {
+    const ham = JSON.parse(readFileSync(siparisKontrolDosya(), "utf8"));
+    siparisKontrolDurum = {
+      iz: ham && ham.iz && typeof ham.iz === "object" && !Array.isArray(ham.iz) ? ham.iz : {},
+      uyarilar: Array.isArray(ham && ham.uyarilar) ? ham.uyarilar : [],
+      gorulen: Array.isArray(ham && ham.gorulen) ? ham.gorulen.map((id) => String(id)) : [],
+    };
+  } catch {
+    siparisKontrolDurum = { iz: {}, uyarilar: [], gorulen: [] };
+  }
+  return siparisKontrolDurum;
+}
+
+function siparisKontrolKaydet() {
+  const durum = siparisKontrolOku();
+  try {
+    writeFileSync(siparisKontrolDosya(), JSON.stringify({
+      iz: durum.iz,
+      uyarilar: durum.uyarilar,
+      gorulen: durum.gorulen,
+    }), "utf8");
+  } catch { /* uyarı dosyası yazılamadı */ }
+}
+
+function siparisKontrolSayi(ham) {
+  const yazi = String(ham || "").trim();
+  if (!yazi) return 0;
+  if (yazi.includes(",") && yazi.includes(".")) return Number(yazi.replace(/\./g, "").replace(",", ".")) || 0;
+  return Number(yazi.replace(",", ".")) || 0;
+}
+
+function siparisKontrolTemiz(value, max) {
+  return String(value || "").replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max || 160);
+}
+
+function siparisKontrolListe(firma, donem) {
+  const firmaNo = tamSayi(firma);
+  const donemNo = tamSayi(donem);
+  return siparisKontrolOku().uyarilar.filter((item) => item.firma === firmaNo && item.donem === donemNo);
+}
+
+function siparisKontrolYayin(firma, donem) {
+  const paket = "event: liste\ndata: " + JSON.stringify({ uyarilar: siparisKontrolListe(firma, donem) }) + "\n\n";
+  for (const dinleyici of siparisKontrolDinleyiciler) {
+    if (dinleyici.firma !== tamSayi(firma) || dinleyici.donem !== tamSayi(donem)) continue;
+    try { dinleyici.res.write(paket); } catch { siparisKontrolDinleyiciler.delete(dinleyici); }
+  }
+}
+
+function siparisKontrolBaglamlari() {
+  const liste = [];
+  const gorulen = new Set();
+  const ekle = (firma, donem) => {
+    const firmaNo = tamSayi(firma);
+    const donemNo = tamSayi(donem);
+    if (!firmaNo || !donemNo) return;
+    const anahtar = firmaNo + ":" + donemNo;
+    if (gorulen.has(anahtar)) return;
+    gorulen.add(anahtar);
+    liste.push({ firma: firmaNo, donem: donemNo });
+  };
+  for (const oturumKaydi of oturumlar.values()) ekle(oturumKaydi?.firma, oturumKaydi?.donem);
+  for (const dinleyici of siparisKontrolDinleyiciler) ekle(dinleyici.firma, dinleyici.donem);
+  return liste;
+}
+
+function siparisKontrolYerelGun() {
+  try {
+    const parca = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Istanbul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const al = (tip) => parca.find((item) => item.type === tip)?.value || "";
+    const gun = al("year") + "-" + al("month") + "-" + al("day");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(gun)) return gun;
+  } catch { /* saat dilimi yok */ }
+  const simdi = new Date();
+  return simdi.getFullYear() + "-" + String(simdi.getMonth() + 1).padStart(2, "0") + "-" + String(simdi.getDate()).padStart(2, "0");
+}
+
+async function siparisKontrolBugun() {
+  try {
+    const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT N't', CONVERT(varchar(10), CAST(GETDATE() AS date), 23);
+`);
+    const gun = ((lines[0] || "").split("|")[1] || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(gun)) return gun;
+  } catch { /* veritabanı tarihi yok */ }
+  return siparisKontrolYerelGun();
+}
+
+async function siparisKontrolTabloBak(firma, donem, tanim, bugun) {
+  const baslik = donemTablo(firma, donem, tanim.tablo);
+  if (!await nesneVar(baslik)) return false;
+  const kolon = await kolonKumesi(baslik);
+  if (!kolon.has("IND") || !kolon.has("TARIH") || !kolon.has("FIRMANO")) return false;
+  const durum = siparisKontrolOku();
+  const izAnahtar = firma + ":" + donem + ":" + tanim.tablo;
+  const yazi = (ifade) => `REPLACE(REPLACE(REPLACE(RTRIM(ISNULL(CAST(${ifade} AS nvarchar(200)), N'')), N'|', N'/'), CHAR(13), N' '), CHAR(10), N' ')`;
+  const sayi = (ifade) => `REPLACE(CONVERT(varchar(40), CAST(ISNULL(${ifade}, 0) AS decimal(18, 2))), N',', N'.')`;
+  if (!Object.prototype.hasOwnProperty.call(durum.iz, izAnahtar)) {
+    const maxSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT N'm', CAST(ISNULL(MAX(IND), 0) AS varchar(12))
+FROM ${baslik};
+`);
+    durum.iz[izAnahtar] = Number(((maxSatir[0] || "").split("|")[1] || "").trim()) || 0;
+    return "iz";
+  }
+  const son = Number(durum.iz[izAnahtar]) || 0;
+  const tipSql = kolon.has("BELGETIPI")
+    ? `AND ISNULL(NULLIF(b.BELGETIPI, 0), ${tanim.varsayilan}) IN (${tanim.tipler.join(", ")})`
+    : "";
+  const iptalSql = kolon.has("IPTAL") ? "AND ISNULL(b.IPTAL, 0) = 0" : "";
+  const iadeSql = kolon.has("IADE") ? "AND ISNULL(b.IADE, 0) = 0" : "";
+  const cari = firmaTablo(firma, "TBLCARI");
+  const cariVar = await nesneVar(cari);
+  const firmaKod = cariVar ? yazi("c.FIRMAKODU") : "N''";
+  const firmaAd = cariVar
+    ? yazi("COALESCE(NULLIF(LTRIM(RTRIM(c.FIRMAADI)), N''), " + (kolon.has("FIRMAADI") ? "b.FIRMAADI" : "N''") + ", N'')")
+    : (kolon.has("FIRMAADI") ? yazi("b.FIRMAADI") : "N''");
+  const pb = kolon.has("PARABIRIMI") ? yazi("b.PARABIRIMI") : "N'TL'";
+  const tutar = kolon.has("TUTAR") ? sayi("b.TUTAR") : "N'0'";
+  const belgeTipi = kolon.has("BELGETIPI")
+    ? `CAST(ISNULL(NULLIF(b.BELGETIPI, 0), ${tanim.varsayilan}) AS varchar(6))`
+    : `N'${tanim.varsayilan}'`;
+  const lines = await queryLines(`
+SET NOCOUNT ON;
+SELECT TOP 40
+  CAST(b.IND AS varchar(12)),
+  ${kolon.has("BELGENO") ? yazi("b.BELGENO") : "N''"},
+  ISNULL(CONVERT(varchar(10), b.TARIH, 23), N''),
+  CAST(ISNULL(b.FIRMANO, 0) AS varchar(12)),
+  ${firmaKod},
+  ${firmaAd},
+  ${tutar},
+  ${pb},
+  ${belgeTipi}
+FROM ${baslik} b
+${cariVar ? `LEFT JOIN ${cari} c ON c.IND = b.FIRMANO` : ""}
+WHERE b.IND > ${son}
+  ${iptalSql}
+  ${iadeSql}
+  ${tipSql}
+ORDER BY b.IND;
+`);
+  if (!lines.length) return "";
+  const satislar = lines.map((line) => {
+    const p = line.split("|");
+    const hucre = (index) => (p[index] || "").trim();
+    return {
+      ind: Number(hucre(0)) || 0,
+      belgeNo: siparisKontrolTemiz(hucre(1), 40),
+      tarih: hucre(2),
+      firmaNo: Number(hucre(3)) || 0,
+      firmaKod: siparisKontrolTemiz(hucre(4), 40),
+      firmaAd: siparisKontrolTemiz(hucre(5), 160),
+      tutar: siparisKontrolSayi(hucre(6)),
+      pb: siparisKontrolTemiz(hucre(7), 12) || "TL",
+      izahat: Number(hucre(8)) || tanim.varsayilan,
+    };
+  }).filter((satis) => satis.ind > son && siparisKontrolSatisTipi(satis.izahat));
+  const enYuksek = lines.reduce((max, line) => Math.max(max, Number((line.split("|")[0] || "").trim()) || 0), son);
+  durum.iz[izAnahtar] = enYuksek;
+  if (!satislar.length) return true;
+  const hareketAd = donemTablo(firma, donem, "TBLCARIHAREKETLERI");
+  const hareketVar = await nesneVar(hareketAd);
+  const hareketKolon = hareketVar ? await kolonKumesi(hareketAd) : new Set();
+  const hareketler = new Map();
+  if (hareketVar && hareketKolon.has("FIRMANO") && hareketKolon.has("VADE") && (hareketKolon.has("BORC") || hareketKolon.has("TLBORC"))) {
+    const nolar = [...new Set(satislar.map((satis) => satis.firmaNo).filter((no) => no > 0))];
+    if (nolar.length) {
+      const borcAlan = hareketKolon.has("BORC") ? "h.BORC" : "h.TLBORC";
+      const alacakAlan = hareketKolon.has("ALACAK") ? "h.ALACAK" : (hareketKolon.has("TLALACAK") ? "h.TLALACAK" : "0");
+      const ln = hareketKolon.has("LN") ? "CAST(ISNULL(h.LN, 0) AS varchar(12))" : "N'0'";
+      const izahat = hareketKolon.has("IZAHAT") ? "CAST(ISNULL(h.IZAHAT, 0) AS varchar(6))" : "N'0'";
+      const belgeNo = hareketKolon.has("BELGENO") ? "CAST(ISNULL(h.BELGENO, 0) AS varchar(12))" : "N'0'";
+      const hareketSatir = await queryLines(`
+SET NOCOUNT ON;
+SELECT
+  CAST(h.FIRMANO AS varchar(12)),
+  ISNULL(CONVERT(varchar(10), h.VADE, 23), N''),
+  ${sayi(borcAlan)},
+  ${sayi(alacakAlan)},
+  ${izahat},
+  ${ln},
+  ${belgeNo}
+FROM ${hareketAd} h
+WHERE h.FIRMANO IN (${nolar.join(", ")})
+  AND (
+    (h.VADE IS NOT NULL AND h.VADE < CONVERT(datetime, N'${bugun.slice(8, 10)}.${bugun.slice(5, 7)}.${bugun.slice(0, 4)}', 104))
+    OR ISNULL(${alacakAlan}, 0) > 0.004
+  );
+`);
+      for (const line of hareketSatir) {
+        const p = line.split("|");
+        const hucre = (index) => (p[index] || "").trim();
+        const firmaNo = Number(hucre(0)) || 0;
+        const liste = hareketler.get(firmaNo) || [];
+        liste.push({
+          vade: hucre(1),
+          borc: siparisKontrolSayi(hucre(2)),
+          alacak: siparisKontrolSayi(hucre(3)),
+          izahat: Number(hucre(4)) || 0,
+          ln: Number(hucre(5)) || 0,
+          belgeNo: Number(hucre(6)) || 0,
+        });
+        hareketler.set(firmaNo, liste);
+      }
+    }
+  }
+  const gorulen = new Set(durum.gorulen);
+  let eklendi = false;
+  for (const satis of satislar) {
+    const id = firma + ":" + donem + ":" + tanim.tablo + ":" + satis.ind;
+    if (gorulen.has(id) || durum.uyarilar.some((item) => item.id === id)) continue;
+    const karar = siparisKontrolKarar(hareketler.get(satis.firmaNo) || [], satis, bugun);
+    if (!karar.uyar) continue;
+    const kayit = {
+      id,
+      firma,
+      donem,
+      tablo: tanim.tablo,
+      ind: satis.ind,
+      belgeNo: satis.belgeNo,
+      tarih: satis.tarih,
+      firmaNo: satis.firmaNo,
+      firmaKod: satis.firmaKod,
+      firmaAd: satis.firmaAd,
+      tutar: satis.tutar,
+      pb: satis.pb,
+      vade: karar.vade,
+      zaman: new Date().toISOString(),
+    };
+    kayit.metin = siparisKontrolMetin(kayit);
+    durum.uyarilar.push(kayit);
+    eklendi = true;
+  }
+  if (durum.uyarilar.length > 40) durum.uyarilar.splice(0, durum.uyarilar.length - 40);
+  if (eklendi) return "uyari";
+  if (enYuksek !== son) return "iz";
+  return "";
+}
+
+async function siparisKontrolBak() {
+  if (siparisKontrolIs) return siparisKontrolIs;
+  const is = (async () => {
+    const baglamlar = siparisKontrolBaglamlari();
+    if (!baglamlar.length) return;
+    const bugun = await siparisKontrolBugun();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(bugun)) return;
+    const izlenen = new Set();
+    const uyarilan = new Set();
+    for (const baglam of baglamlar) {
+      const anahtar = baglam.firma + ":" + baglam.donem;
+      for (const tanim of SIPARIS_KONTROL_TABLO) {
+        try {
+          const sonuc = await siparisKontrolTabloBak(baglam.firma, baglam.donem, tanim, bugun);
+          if (sonuc) izlenen.add(anahtar);
+          if (sonuc === "uyari") uyarilan.add(anahtar);
+        } catch { /* bu tabloda satış okunamadı */ }
+      }
+    }
+    if (izlenen.size) siparisKontrolKaydet();
+    for (const anahtar of uyarilan) {
+      const [firma, donem] = anahtar.split(":");
+      siparisKontrolYayin(Number(firma), Number(donem));
+    }
+  })();
+  siparisKontrolIs = is;
+  try {
+    return await is;
+  } finally {
+    if (siparisKontrolIs === is) siparisKontrolIs = null;
+  }
+}
+
+function siparisKontrolGoruldu(id, firma, donem) {
+  const durum = siparisKontrolOku();
+  const temiz = String(id || "").trim();
+  const firmaNo = tamSayi(firma);
+  const donemNo = tamSayi(donem);
+  if (!temiz || !firmaNo || !donemNo || !temiz.startsWith(firmaNo + ":" + donemNo + ":")) return false;
+  const once = durum.uyarilar.length;
+  durum.uyarilar = durum.uyarilar.filter((item) => item.id !== temiz);
+  if (!durum.gorulen.includes(temiz)) durum.gorulen.push(temiz);
+  if (durum.gorulen.length > 500) durum.gorulen.splice(0, durum.gorulen.length - 500);
+  if (durum.uyarilar.length === once && durum.gorulen.includes(temiz)) {
+    siparisKontrolKaydet();
+    return false;
+  }
+  siparisKontrolKaydet();
+  siparisKontrolYayin(firmaNo, donemNo);
+  return durum.uyarilar.length !== once;
+}
+
+function siparisKontrolOlayAc(req, res, firma, donem) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "keep-alive",
+  });
+  const dinleyici = { res, firma: tamSayi(firma), donem: tamSayi(donem) };
+  siparisKontrolDinleyiciler.add(dinleyici);
+  try {
+    res.write("event: liste\ndata: " + JSON.stringify({ uyarilar: siparisKontrolListe(dinleyici.firma, dinleyici.donem) }) + "\n\n");
+  } catch { /* dinleyici kapandı */ }
+  const nabiz = setInterval(() => {
+    try { res.write(": nabiz\n\n"); } catch { /* kapandı */ }
+  }, 15000);
+  if (nabiz.unref) nabiz.unref();
+  const kapat = () => {
+    clearInterval(nabiz);
+    siparisKontrolDinleyiciler.delete(dinleyici);
+  };
+  req.on("close", kapat);
+  res.on("error", kapat);
+  siparisKontrolBak().catch(() => {});
+}
+
+function siparisKontrolDene() {
+  const bugun = "2026-12-17";
+  const gecmis = siparisKontrolKarar([
+    { borc: 1000, alacak: 0, vade: "2026-11-01", izahat: 21, ln: 10 },
+    { borc: 0, alacak: 200, vade: "2026-12-01", izahat: 15, ln: 11 },
+  ], { ind: 99, izahat: 21 }, bugun);
+  if (!gecmis.uyar || gecmis.vade !== "2026-11-01") throw new Error("vadesi geçen satış uyarmadı");
+  const kendi = siparisKontrolKarar([
+    { borc: 1000, alacak: 0, vade: "2026-11-01", izahat: 21, ln: 99 },
+  ], { ind: 99, izahat: 21 }, bugun);
+  if (kendi.uyar) throw new Error("satışın kendi vadesi uyarı sayılmamalı");
+  const gelecek = siparisKontrolKarar([
+    { borc: 1000, alacak: 0, vade: "2026-12-30", izahat: 21, ln: 5 },
+  ], { ind: 99, izahat: 21 }, bugun);
+  if (gelecek.uyar) throw new Error("vadesi gelmemiş cari uyarmamalı");
+  const odenmis = siparisKontrolKarar([
+    { borc: 1000, alacak: 0, vade: "2026-11-01", izahat: 21, ln: 5 },
+    { borc: 0, alacak: 1000, vade: "2026-12-17", izahat: 15, ln: 6 },
+  ], { ind: 99, izahat: 21 }, bugun);
+  if (odenmis.uyar) throw new Error("ödenmiş bakiye uyarmamalı");
+  if (siparisKontrolSatisTipi(23) || siparisKontrolSatisTipi(87)) throw new Error("iade satış sayılmamalı");
+  if (!siparisKontrolSatisTipi(21) || !siparisKontrolSatisTipi(85) || !siparisKontrolSatisTipi(89)) {
+    throw new Error("satış belgesi eksik");
+  }
+  const metin = siparisKontrolMetin({
+    firmaKod: "C001",
+    firmaAd: "ACME",
+    vade: "2026-11-01",
+    belgeNo: "SF1",
+    tutar: 1500,
+    pb: "TL",
+  });
+  if (!metin.includes("ACME") || !metin.includes("01.11.2026") || !metin.includes("1.500,00 TL") || !metin.includes("SF1")) {
+    throw new Error("uyarı metni: " + metin);
+  }
+  console.log("siparis kontrol tamam");
+}
+
 async function googleHatirlatmalariSenkronize(baglam = {}) {
   const ayar = googleAyarOku();
   const calendarId = encodeURIComponent(ayar.calendarId || "primary");
@@ -6643,6 +7075,7 @@ FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
       const token = randomBytes(24).toString("hex");
       oturumlar.set(token, { no: user.no, kullanici: user.kullanici, firma, donem });
       googleBaglamYaz({ firma, donem });
+      siparisKontrolBak().catch(() => {});
       lisansFirmaBildir(firma, donem, user.kullanici).catch(() => {});
       gonder(res, 200, {
         token,
@@ -7435,6 +7868,45 @@ END CATCH;
         return gonder(res, 400, { error: (parca.slice(1).join("|") || "Sipariş iptal edilemedi.").trim() });
       }
       gonder(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/siparis-kontrol") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      const firma = tamSayi(url.searchParams.get("firma"));
+      const donem = tamSayi(url.searchParams.get("donem"));
+      if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      const anaBilgisayar = yerelIstek(req);
+      gonder(res, 200, {
+        anaBilgisayar,
+        uyarilar: anaBilgisayar ? siparisKontrolListe(firma, donem) : [],
+      });
+      if (anaBilgisayar) siparisKontrolBak().catch(() => {});
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/siparis-kontrol-olay") {
+      const token = String(url.searchParams.get("token") || "").trim();
+      const kim = token ? oturumlar.get(token) : oturum(req);
+      if (!kim) return gonder(res, 401, { error: "Giriş gerekli." });
+      if (!yerelIstek(req)) return gonder(res, 403, { error: "Sipariş kontrol uyarısı yalnız ana bilgisayarda açılır." });
+      const firma = tamSayi(url.searchParams.get("firma")) || tamSayi(kim.firma);
+      const donem = tamSayi(url.searchParams.get("donem")) || tamSayi(kim.donem);
+      if (!firma || !donem) return gonder(res, 400, { error: "Firma ve dönem seçin." });
+      siparisKontrolOlayAc(req, res, firma, donem);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/siparis-kontrol-goruldu") {
+      if (!oturum(req)) return gonder(res, 401, { error: "Giriş gerekli." });
+      if (!yerelIstek(req)) return gonder(res, 403, { error: "Sipariş kontrol uyarısı yalnız ana bilgisayarda kapanır." });
+      const body = await okuGovde(req);
+      const firma = tamSayi(body.firma);
+      const donem = tamSayi(body.donem);
+      const id = String(body.id || "").trim();
+      if (!firma || !donem || !/^[\w:.-]{3,120}$/.test(id)) return gonder(res, 400, { error: "Uyarı seçin." });
+      siparisKontrolGoruldu(id, firma, donem);
+      gonder(res, 200, { ok: true, uyarilar: siparisKontrolListe(firma, donem) });
       return;
     }
 
@@ -10561,6 +11033,13 @@ async function googleArkaPlanSenkronCalistirVeCik() {
 
 if (process.argv.includes("--google-senkron-arka")) {
   googleArkaPlanSenkronCalistirVeCik();
+} else if (process.argv.includes("--siparis-kontrol-dene")) {
+  try {
+    siparisKontrolDene();
+  } catch (error) {
+    console.error(error.message || error);
+    process.exitCode = 1;
+  }
 } else {
 server.on("error", (error) => {
   if (error.code === "EADDRINUSE") {
@@ -10597,6 +11076,9 @@ server.listen(PORT, "0.0.0.0", () => {
   girisOnbilgiGetir(0).catch(() => {});
   hatirlatmaGorevleriniSenkronize().catch(() => {});
   masaustuUygulamaIlkAcilisGuncelle();
+  if (siparisKontrolZaman) clearInterval(siparisKontrolZaman);
+  siparisKontrolZaman = setInterval(() => { siparisKontrolBak().catch(() => {}); }, 3000);
+  if (siparisKontrolZaman.unref) siparisKontrolZaman.unref();
   googleOtomatikSenkronKur();
   googleArkaPlanGorevSenkronize().catch(() => {});
   setTimeout(() => {
