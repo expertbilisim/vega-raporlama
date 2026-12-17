@@ -4245,7 +4245,11 @@ function whatsappGorunenAd(telefon) {
   return { ad: "", kaynak: "" };
 }
 
+let waNesil = 0;
+
 async function whatsappAc() {
+  const nesil = waNesil;
+  const iptal = () => nesil !== waNesil || wa.kapanis;
   const {
     default: makeWASocket,
     useMultiFileAuthState,
@@ -4253,12 +4257,15 @@ async function whatsappAc() {
     Browsers,
     fetchLatestWaWebVersion,
   } = await disPaket("@whiskeysockets/baileys");
+  if (iptal()) return;
   const pino = (await disPaket("pino")).default;
   const qrcode = await disPaket("qrcode");
+  if (iptal()) return;
   const toDataURL = qrcode.toDataURL || qrcode.default.toDataURL;
   const klasor = whatsappKlasor();
   mkdirSync(klasor, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(klasor);
+  if (iptal()) return;
   wa.durum = "baglaniyor";
   wa.hata = "";
   let surum;
@@ -4266,6 +4273,7 @@ async function whatsappAc() {
     const sonuc = await fetchLatestWaWebVersion();
     if (Array.isArray(sonuc?.version) && sonuc.version.length === 3) surum = sonuc.version;
   } catch { /* gömülü sürüm kullanılır */ }
+  if (iptal()) return;
   const sock = makeWASocket({
     ...(surum ? { version: surum } : {}),
     auth: state,
@@ -4274,11 +4282,15 @@ async function whatsappAc() {
     syncFullHistory: false,
     markOnlineOnConnect: false,
   });
+  if (iptal()) {
+    try { sock.end(undefined); } catch { /* soket kapanamadı */ }
+    return;
+  }
   wa.sock = sock;
   whatsappRehberDinle(sock);
   sock.ev.on("creds.update", saveCreds);
   const qrZaman = setTimeout(() => {
-    if (wa.sock !== sock || wa.durum === "bagli" || wa.durum === "qr" || wa.kapanis) return;
+    if (iptal() || wa.sock !== sock || wa.durum === "bagli" || wa.durum === "qr") return;
     try { sock.end(undefined); } catch { /* soket kapanamadı */ }
     if (wa.sock === sock) wa.sock = null;
     if (wa.qrDeneme) {
@@ -4290,22 +4302,30 @@ async function whatsappAc() {
     wa.hata = "Eski oturum yanıt vermedi. Yeni QR hazırlanıyor…";
     try { rmSync(klasor, { recursive: true, force: true }); } catch { /* oturum silinemedi */ }
     whatsappAc().catch((error) => {
+      if (nesil !== waNesil) return;
       wa.durum = "hata";
       wa.hata = error.message || "QR oluşturulamadı.";
     });
   }, 12000);
   sock.ev.on("connection.update", (update) => {
+    if (nesil !== waNesil) return;
     if (update.qr || update.connection === "open" || update.connection === "close") clearTimeout(qrZaman);
     if (update.qr) {
       toDataURL(update.qr, { margin: 1, width: 280 }).then((adres) => {
-        if (wa.sock !== sock) return;
+        if (iptal() || wa.sock !== sock) return;
         wa.qr = adres;
         wa.durum = "qr";
       }).catch((error) => {
+        if (nesil !== waNesil) return;
         wa.hata = error.message || "QR oluşturulamadı.";
       });
     }
     if (update.connection === "open") {
+      if (iptal()) {
+        try { sock.end(undefined); } catch { /* soket kapanamadı */ }
+        if (wa.sock === sock) wa.sock = null;
+        return;
+      }
       wa.durum = "bagli";
       wa.qr = "";
       wa.hata = "";
@@ -4317,6 +4337,7 @@ async function whatsappAc() {
     if (update.connection === "close") {
       const kod = update.lastDisconnect?.error?.output?.statusCode;
       if (wa.sock === sock) wa.sock = null;
+      if (nesil !== waNesil) return;
       wa.qr = "";
       if (kod === 405) {
         wa.durum = "hata";
@@ -4333,7 +4354,7 @@ async function whatsappAc() {
           try { rmSync(klasor, { recursive: true, force: true }); } catch { /* oturum silinemedi */ }
           if (!wa.kapanis) {
             setTimeout(() => {
-              if (wa.kapanis || wa.sock) return;
+              if (wa.kapanis || wa.sock || nesil !== waNesil) return;
               whatsappAc().catch((error) => {
                 wa.durum = "hata";
                 wa.hata = error.message || "QR oluşturulamadı.";
@@ -4345,7 +4366,7 @@ async function whatsappAc() {
       }
       wa.durum = "baglaniyor";
       setTimeout(() => {
-        if (wa.kapanis || wa.sock) return;
+        if (wa.kapanis || wa.sock || nesil !== waNesil) return;
         whatsappAc().catch((error) => {
           wa.durum = "hata";
           wa.hata = error.message || "WhatsApp bağlantısı kurulamadı.";
@@ -4365,15 +4386,41 @@ async function whatsappBagla() {
   }
   wa.kapanis = false;
   wa.qrDeneme = 0;
-  wa.baslatma = whatsappAc().finally(() => { wa.baslatma = null; });
-  await wa.baslatma;
+  const is = whatsappAc().finally(() => {
+    if (wa.baslatma === is) wa.baslatma = null;
+  });
+  wa.baslatma = is;
+  await is;
+  return whatsappDurum();
+}
+
+function whatsappSoketiKapat(sock) {
+  if (!sock) return;
+  try { sock.end(undefined); } catch { /* soket kapanamadı */ }
+  try { sock.ws?.close(); } catch { /* soket kapanamadı */ }
+}
+
+async function whatsappBaglantiyiDusur() {
+  waNesil += 1;
+  wa.kapanis = true;
+  const sock = wa.sock;
+  wa.sock = null;
+  wa.baslatma = null;
+  wa.qr = "";
+  wa.ad = "";
+  wa.telefon = "";
+  wa.hata = "";
+  wa.durum = "kapali";
+  whatsappSoketiKapat(sock);
   return whatsappDurum();
 }
 
 async function whatsappCikis() {
+  waNesil += 1;
   wa.kapanis = true;
   const sock = wa.sock;
   wa.sock = null;
+  wa.baslatma = null;
   wa.qr = "";
   wa.ad = "";
   wa.telefon = "";
@@ -4381,6 +4428,7 @@ async function whatsappCikis() {
   wa.durum = "kapali";
   wa.rehber.clear();
   try { await sock?.logout(); } catch { /* oturum zaten kapalı */ }
+  whatsappSoketiKapat(sock);
   try { rmSync(whatsappKlasor(), { recursive: true, force: true }); } catch { /* oturum silinemedi */ }
   return whatsappDurum();
 }
@@ -10520,7 +10568,11 @@ WHERE ISNULL(Deleted, 0) = 0
     }
 
     if (req.method === "POST" && url.pathname === "/api/kapat") {
-      gonder(res, 200, { ok: true });
+      let telefon = "kapali";
+      try {
+        telefon = (await whatsappBaglantiyiDusur()).durum;
+      } catch { /* bağlantı zaten kapalı */ }
+      gonder(res, 200, { ok: true, telefon });
       setTimeout(uygulamayiKapat, 200);
       return;
     }
